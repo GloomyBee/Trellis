@@ -9,9 +9,11 @@ import { uninstall } from "../commands/uninstall.js";
 import { ablate, restore } from "../commands/ablate.js";
 import { runMem } from "../commands/mem.js";
 import {
+  runCreateWorkflowCommand,
   runWorkflowCommand,
   WorkflowCommandError,
 } from "../commands/workflow.js";
+import { runExportAgyPluginCommand } from "../commands/export-agy-plugin.js";
 import { registerChannelCommand } from "../commands/channel/index.js";
 import { DIR_NAMES } from "../constants/paths.js";
 import { PACKAGE_NAME, VERSION } from "../constants/version.js";
@@ -78,7 +80,7 @@ program
   .option("--kilo", "Include Kilo CLI commands")
   .option("--kiro", "Include Kiro Code skills")
   .option("--gemini", "Include Gemini CLI commands")
-  .option("--antigravity", "Include Antigravity workflows")
+  .option("--antigravity", "Include Antigravity 2.0 hooks and shared skills")
   .option("--devin", "Include Devin workflows")
   .option("--windsurf", "Deprecated alias for --devin (Windsurf was renamed)")
   .option("--qoder", "Include Qoder commands")
@@ -122,7 +124,7 @@ program
   )
   .option(
     "--workflow <id>",
-    "Workflow template id for .trellis/workflow.md (default: native; e.g., tdd, channel-driven-subagent-dispatch)",
+    "Workflow template id for .trellis/workflow.md (default: native; bundled: academic, quant-lean, native)",
   )
   .option(
     "--workflow-source <source>",
@@ -309,14 +311,14 @@ program
     }
   });
 
-program
+const workflowCommand = program
   .command("workflow")
   .description(
-    "List or switch the project's .trellis/workflow.md template (native, tdd, channel-driven-subagent-dispatch, or marketplace)",
+    "List, switch, or save workflow templates (bundled: native, academic, quant-lean; or marketplace)",
   )
   .option(
     "-t, --template <id>",
-    "Workflow template id (e.g., native, tdd, channel-driven-subagent-dispatch)",
+    "Workflow template id (e.g., native, academic, quant-lean, tdd, channel-driven-subagent-dispatch)",
   )
   .option(
     "-m, --marketplace <source>",
@@ -328,6 +330,10 @@ program
     "-n, --create-new",
     "Write .trellis/workflow.md.new instead of replacing the active workflow",
   )
+  .option(
+    "-s, --save <id>",
+    "Save a template to the per-task library (.trellis/workflows/<id>.md) without touching workflow.md",
+  )
   .action(async (options: Record<string, unknown>) => {
     try {
       await runWorkflowCommand({
@@ -336,6 +342,7 @@ program
         list: options.list as boolean | undefined,
         force: options.force as boolean | undefined,
         createNew: options.createNew as boolean | undefined,
+        save: options.save as string | undefined,
       });
     } catch (error) {
       if (error instanceof WorkflowCommandError) {
@@ -352,6 +359,35 @@ program
       process.exit(1);
     }
   });
+
+workflowCommand
+  .command("create <workflow-id>")
+  .description(
+    "Create .trellis/workflows/<workflow-id>.md from the native workflow",
+  )
+  .option(
+    "--skip-defaults",
+    "Create the workflow without project or personal default prompts",
+  )
+  .action(
+    async (
+      workflowId: string,
+      options: { skipDefaults?: boolean },
+    ): Promise<void> => {
+      try {
+        await runCreateWorkflowCommand(workflowId, options);
+      } catch (error) {
+        console.error(
+          chalk.red("Error:"),
+          error instanceof Error ? error.message : error,
+        );
+        if (process.env.DEBUG || process.env.TRELLIS_DEBUG) {
+          console.error(error instanceof Error ? error.stack : error);
+        }
+        process.exit(1);
+      }
+    },
+  );
 
 program
   .command("platforms")
@@ -395,5 +431,47 @@ program
   });
 
 registerChannelCommand(program);
+
+program
+  .command("export-agy-plugin [dir]")
+  .description(
+    "Export a standalone native Antigravity 2.0 plugin bundle (plugin.json, root hooks.json, rules/AGENTS.md, skills/) to a target directory",
+  )
+  .option("-o, --out <dir>", "Target output directory for the plugin bundle")
+  .option("--name <name>", "Plugin manifest name (default: trellis-agy)")
+  .option(
+    "--python <cmd>",
+    "Python command written into hooks.json (default: host platform python)",
+  )
+  .option("-f, --force", "Overwrite files in a non-empty target directory")
+  .action(
+    (
+      dir: string | undefined,
+      options: {
+        out?: string;
+        name?: string;
+        python?: string;
+        force?: boolean;
+      },
+    ) => {
+      try {
+        runExportAgyPluginCommand(dir, {
+          out: options.out,
+          name: options.name,
+          pythonCmd: options.python,
+          force: options.force,
+        });
+      } catch (error) {
+        console.error(
+          chalk.red("Error:"),
+          error instanceof Error ? error.message : error,
+        );
+        if (process.env.DEBUG || process.env.TRELLIS_DEBUG) {
+          console.error(error instanceof Error ? error.stack : error);
+        }
+        process.exit(1);
+      }
+    },
+  );
 
 program.parse();

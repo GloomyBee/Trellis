@@ -32,8 +32,16 @@ describe("writeFileAtomic", () => {
   it("preserves the original file when the write fails", () => {
     const f = path.join(dir, "keep.json");
     writeFileAtomic(f, "original");
-    // A directory in place of the temp target's parent is not the failure we
-    // model; instead force a rename failure by pointing at an unwritable dir.
+    if (process.platform === "win32") {
+      // Windows NTFS ignores POSIX directory 0o500 chmod; force an atomic
+      // rename failure via a non-empty directory occupying the target path.
+      const blocker = path.join(dir, "dir-target");
+      fs.mkdirSync(path.join(blocker, "nested"), { recursive: true });
+      expect(() => writeFileAtomic(blocker, "second")).toThrow();
+      expect(fs.readFileSync(f, "utf-8")).toBe("original");
+      expect(fs.readdirSync(dir).sort()).toEqual(["dir-target", "keep.json"]);
+      return;
+    }
     const roDir = path.join(dir, "ro");
     fs.mkdirSync(roDir);
     const target = path.join(roDir, "x.json");

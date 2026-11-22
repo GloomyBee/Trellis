@@ -101,7 +101,7 @@ function curatedBlocks(ctx, jsonlPath, limits, budget, selectedPaths, notes) {
             .filter(name => name.endsWith(".md") && statSync(join(directory, name)).isFile())
             .sort().slice(0, 20)
           for (const name of files) {
-            const child = join(file, name)
+            const child = `${file.replace(/[\\/]+$/, "")}/${name}`
             const childPath = canonicalContextPath(ctx, child)
             if (!childPath || selectedPaths.has(childPath)) continue
             const block = materializeFile(ctx.directory, child, reason, limits, budget)

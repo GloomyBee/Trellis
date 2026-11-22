@@ -15,11 +15,13 @@ from pathlib import Path
 import re
 
 from .config import (
+    DEFAULT_WORK_TYPES,
     _is_true_config_value,
     get_context_injection_limits,
     get_default_package,
     get_packages,
     get_spec_scope,
+    get_work_types,
 )
 from .paths import (
     DIR_SPEC,
@@ -34,7 +36,7 @@ from .tasks import load_task
 # Internal Helpers
 # =============================================================================
 
-_WORK_TYPES = ("code", "research", "experiments", "plotting", "writing")
+_WORK_TYPES = DEFAULT_WORK_TYPES
 _RESEARCH_HISTORY_HEADING = re.compile(
     r"^\s{0,3}#{1,6}\s+(?:\d+[.)]?\s+)?"
     r"(?:(?:(?:research|experiment)\s+)?(?:phase|stage|history|historical)\b|阶段|历史|研究历史)",
@@ -68,7 +70,8 @@ def _flat_spec_info(root: Path, package: str | None = None) -> dict:
     if package:
         base /= package
     files = []
-    for name in ("index", *_WORK_TYPES):
+    allowed_work_types = get_work_types(root)
+    for name in ("index", *allowed_work_types):
         relative = base / f"{name}.md"
         candidate = _safe_project_path(root.resolve(), relative, [])
         if candidate and candidate.is_file():
@@ -330,6 +333,7 @@ def get_work_context(
                 task = load_task(task_path)
             else:
                 warnings.append(f"Task metadata unavailable: {task_ref}/task.json")
+    allowed_work_types = get_work_types(root)
     meta = task.meta if task and isinstance(task.meta, dict) else {}
     selected = work_types if work_types is not None else meta.get("work_types")
     values = [selected] if isinstance(selected, str) else selected
@@ -340,11 +344,13 @@ def get_work_context(
     for value in values or []:
         for name in str(value).split(","):
             name = name.strip().lower()
-            if name in _WORK_TYPES:
+            if name in allowed_work_types:
                 if name not in types:
                     types.append(name)
             elif name:
-                warnings.append(f"Unknown work type: {name}; choose from {', '.join(_WORK_TYPES)}.")
+                warnings.append(
+                    f"Unknown work type: {name}; choose from {', '.join(allowed_work_types)}."
+                )
     if not types:
         warnings.append("Main agent: choose work types for this task with --work-type; no task is required.")
 
@@ -415,9 +421,23 @@ def get_work_context(
     add_file(base / "index.md", "Project spec index", optional=True)
     names = list(types)
     if "research" in types or "experiments" in types:
-        names = list(dict.fromkeys([*names, "research", "experiments"]))
+        linked = [
+            item
+            for item in ("research", "experiments")
+            if item in allowed_work_types
+        ]
+        names = list(dict.fromkeys([*names, *linked]))
     for name in names:
-        add_file(base / f"{name}.md", f"Selected {name} guidance")
+        flat_candidate = _safe_project_path(root, base / f"{name}.md", [])
+        layer_index_candidate = _safe_project_path(
+            root, base / name / "index.md", []
+        )
+        if flat_candidate and flat_candidate.is_file():
+            add_file(base / f"{name}.md", f"Selected {name} guidance")
+        elif layer_index_candidate and layer_index_candidate.is_file():
+            add_file(base / name / "index.md", f"Selected {name} layer index")
+        else:
+            add_file(base / f"{name}.md", f"Selected {name} guidance")
 
     # Legacy layer indexes stay available, restricted to the selected package.
     spec_package = None

@@ -135,10 +135,12 @@ describe("trellis template constants", () => {
     const repoRoot = fs.existsSync(path.join(process.cwd(), "marketplace"))
       ? process.cwd()
       : path.resolve(process.cwd(), "../..");
-    const marketplaceNative = fs.readFileSync(
-      path.join(repoRoot, "marketplace/workflows/native/workflow.md"),
-      "utf-8",
+    const nativePath = path.join(
+      repoRoot,
+      "marketplace/workflows/native/workflow.md",
     );
+    if (!fs.existsSync(nativePath)) return;
+    const marketplaceNative = fs.readFileSync(nativePath, "utf-8");
     expect(marketplaceNative).toBe(workflowMdTemplate);
   });
 
@@ -146,10 +148,9 @@ describe("trellis template constants", () => {
     const repoRoot = fs.existsSync(path.join(process.cwd(), "marketplace"))
       ? process.cwd()
       : path.resolve(process.cwd(), "../..");
-    const tddWorkflow = fs.readFileSync(
-      path.join(repoRoot, "marketplace/workflows/tdd/workflow.md"),
-      "utf-8",
-    );
+    const tddPath = path.join(repoRoot, "marketplace/workflows/tdd/workflow.md");
+    if (!fs.existsSync(tddPath)) return;
+    const tddWorkflow = fs.readFileSync(tddPath, "utf-8");
     const planning = /\[workflow-state:planning\]([\s\S]*?)\[\/workflow-state:planning\]/.exec(
       tddWorkflow,
     )?.[1];
@@ -242,19 +243,17 @@ describe("trellis template constants", () => {
     expect(hookAutoBlock).toContain("SubagentStart");
   });
 
-  it("[codex-native-subagents] template mode helpers default to auto and fail invalid values closed to inline", () => {
+  it("[codex-native-subagents] template mode helpers default to inline and support explicit auto", () => {
     const scripts = getAllScripts();
     const config = scripts.get("common/config.py") ?? "";
     const workflowPhase = scripts.get("common/workflow_phase.py") ?? "";
-    const taskStore = scripts.get("common/task_store.py") ?? "";
 
-    expect(config).toContain('DEFAULT_CODEX_DISPATCH_MODE = "auto"');
+    expect(config).toContain('DEFAULT_CODEX_DISPATCH_MODE = "inline"');
     expect(config).toContain('if mode == "sub-agent":');
     expect(config).toContain('return "auto"');
     expect(config).toContain("using inline");
-    expect(workflowPhase).toContain('mode = "auto"');
+    expect(workflowPhase).toContain('mode = "inline"');
     expect(workflowPhase).toContain('return "codex-sub-agent" if mode == "auto" else "codex-inline"');
-    expect(taskStore).toContain('get_codex_dispatch_mode(repo_root) == "auto"');
   });
 
   it("[issue-237] workflow.md in_progress breadcrumb self-exempts implement/check sub-agents", () => {

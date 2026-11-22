@@ -79,15 +79,18 @@ describe("upgrade command", () => {
 
     await upgrade({ tag: "latest" }, runner);
 
+    const expected = buildUpgradeCommand({ tag: "latest" }, "0.6.17");
     expect(runner).toHaveBeenCalledWith(
-      "npm",
-      ["install", "-g", "@mindfoldhq/trellis@latest"],
-      { stdio: "inherit", shell: false },
+      expected.command,
+      expected.args,
+      expected.spawnOptions,
     );
     expect(log).toHaveBeenCalledWith(
       expect.stringContaining("trellis --version"),
     );
-    expect(log).toHaveBeenCalledWith(expect.stringContaining("which trellis"));
+    expect(log).toHaveBeenCalledWith(
+      expect.stringContaining(expected.binaryCheckCommand),
+    );
 
     log.mockRestore();
   });
@@ -95,9 +98,13 @@ describe("upgrade command", () => {
   it("fails when npm exits non-zero", async () => {
     const log = vi.spyOn(console, "log").mockImplementation(() => undefined);
     const runner = vi.fn(() => ({ status: 1, signal: null }));
+    const expectedCheck =
+      process.platform === "win32" ? "where trellis" : "which trellis";
 
     await expect(upgrade({ tag: "latest" }, runner)).rejects.toThrow(
-      /npm install failed with exit code 1\.[\s\S]*Troubleshooting:[\s\S]*Manual command: npm install -g @mindfoldhq\/trellis@latest[\s\S]*npm config get prefix[\s\S]*which trellis/,
+      new RegExp(
+        `npm install failed with exit code 1\\.[\\s\\S]*Troubleshooting:[\\s\\S]*Manual command: npm install -g @mindfoldhq\\/trellis@latest[\\s\\S]*npm config get prefix[\\s\\S]*${expectedCheck}`,
+      ),
     );
 
     log.mockRestore();

@@ -1951,6 +1951,7 @@ describe("regression: task auto-activation failure diagnostics (issue #430)", ()
   // scenario — scrub every platform session/transcript key before overlay.
   const AMBIENT_SESSION_ENV_KEYS = [
     "TRELLIS_CONTEXT_ID",
+    "ANTIGRAVITY_CONVERSATION_ID",
     "CLAUDE_SESSION_ID",
     "CLAUDE_CODE_SESSION_ID",
     "CODEX_SESSION_ID",
@@ -2825,6 +2826,7 @@ describe("regression: current-task path normalization", () => {
 
   const SESSION_ENV_KEYS = [
     "TRELLIS_CONTEXT_ID",
+    "ANTIGRAVITY_CONVERSATION_ID",
     "CLAUDE_SESSION_ID",
     "CLAUDE_CODE_SESSION_ID",
     "CODEX_SESSION_ID",
@@ -3434,7 +3436,7 @@ describe("regression: current-task path normalization", () => {
     fs.writeFileSync(path.join(activeTaskDir, "prd.md"), "# PRD\n", "utf-8");
 
     execSync(
-      `${pythonCmd} ${JSON.stringify(taskScriptPath)} archive ${JSON.stringify(taskDirName)} --no-commit`,
+      `${pythonCmd} ${JSON.stringify(taskScriptPath)} archive ${JSON.stringify(taskDirName)} --completed --no-commit`,
       {
         cwd: tmpDir,
         encoding: "utf-8",
@@ -4588,7 +4590,7 @@ print(json.dumps({
   function contextIdExports(envFile: string): string[] {
     return fs
       .readFileSync(envFile, "utf-8")
-      .split("\n")
+      .split(/\r?\n/)
       .filter((line) => line.startsWith("export TRELLIS_CONTEXT_ID="));
   }
 
@@ -7212,11 +7214,13 @@ print(len(entries))
       "nested_orphan = '[workflow-state:planning]\\nbody1\\n[/workflow-state:other]\\ntail\\n[/workflow-state:planning]'",
       "result = {'M': mod._strip_breadcrumb_tag_blocks(matched), 'X': mod._strip_breadcrumb_tag_blocks(mismatched), 'N': mod._strip_breadcrumb_tag_blocks(nested_orphan)}",
       "print(json.dumps(result))",
-    ].join("; ");
-    const output = execSync(`${pythonCmd} -c ${JSON.stringify(probe)}`, {
+    ].join("\n");
+    const run = spawnSync(pythonCmd, ["-c", probe], {
       cwd: tmpDir,
       encoding: "utf-8",
     });
+    expect(run.status, run.stderr).toBe(0);
+    const output = run.stdout;
     const lastLine = output
       .split("\n")
       .filter((l) => l.startsWith("{"))
@@ -8159,9 +8163,13 @@ describe("regression: platform additions (beta.9, beta.13, beta.16)", () => {
     expect(AI_TOOLS.gemini.configDir).toBe(".gemini");
   });
 
-  it("[antigravity] Antigravity platform is registered", () => {
+  it("[antigravity] Antigravity 2.0 platform is registered", () => {
     expect(AI_TOOLS).toHaveProperty("antigravity");
-    expect(AI_TOOLS.antigravity.configDir).toBe(".agent/workflows");
+    expect(AI_TOOLS.antigravity.configDir).toBe(".agents");
+    expect(AI_TOOLS.antigravity.supportsAgentSkills).toBe(true);
+    expect(AI_TOOLS.antigravity.hasPythonHooks).toBe(true);
+    expect(AI_TOOLS.antigravity.templateContext.agentCapable).toBe(true);
+    expect(AI_TOOLS.antigravity.templateContext.hasHooks).toBe(true);
   });
 
   it("[devin] Devin platform is registered (formerly Windsurf)", () => {
@@ -9068,12 +9076,14 @@ describe("regression: parse_simple_yaml Python execution (0.3.8)", () => {
 
   it("anchors, aliases, merge keys and flow collections are reported", () => {
     const { result, stderr } = runPythonYamlFull(
-      "base: &b\nuse: *b\nlist: [a, b]\nmap: {a: 1}\nkeep: ok\n",
+      "base: &b\nuse: *b\nlist: [a, b]\nnested: [[a, b]]\nmap: {a: 1}\nkeep: ok\n",
     );
-    expect(result).toEqual({ keep: "ok" });
+    expect(result).toEqual({ list: ["a", "b"], keep: "ok" });
     expect(stderr).toContain("YAML anchors are not supported");
     expect(stderr).toContain("YAML aliases are not supported");
-    expect(stderr).toContain("flow sequences are not supported");
+    expect(stderr).toContain(
+      "nested or invalid flow sequences are not supported",
+    );
     expect(stderr).toContain("flow mappings are not supported");
   });
 

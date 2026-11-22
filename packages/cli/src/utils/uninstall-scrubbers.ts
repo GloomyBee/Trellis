@@ -203,6 +203,36 @@ export function scrubHooksJson(
 }
 
 /**
+ * Scrub Antigravity 2.0 `.agents/hooks.json`:
+ * Top-level keys are named hook groups (`{ "trellis-bridge": { ... }, "user-hook": { ... } }`).
+ * Removes the Trellis-managed `"trellis-bridge"` group while preserving any
+ * user-defined hook groups alongside it.
+ */
+export function scrubAntigravityHooksJson(content: string): ScrubResult {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(content);
+  } catch {
+    return { content, fullyEmpty: false };
+  }
+
+  if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) {
+    return { content, fullyEmpty: false };
+  }
+
+  const root = parsed as Record<string, unknown>;
+  if ("trellis-bridge" in root) {
+    delete root["trellis-bridge"];
+  }
+
+  const fullyEmpty = Object.keys(root).length === 0;
+  return {
+    content: JSON.stringify(root, null, 2) + "\n",
+    fullyEmpty,
+  };
+}
+
+/**
  * Scrub `.opencode/package.json`:
  * - remove `dependencies["@opencode-ai/plugin"]`
  * - if `dependencies` ends up empty → drop the field

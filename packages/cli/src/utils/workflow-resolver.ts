@@ -2,10 +2,10 @@
  * Workflow template resolver.
  *
  * Centralizes how `trellis init --workflow` and `trellis workflow` discover and
- * fetch workflow.md content. Reuses `template-fetcher` helpers for registry
- * parsing, index probing, and git/http transport. The `native` workflow is a
- * virtual entry resolved directly from the bundled `workflowMdTemplate` to
- * avoid a duplicate file on disk that could drift out of sync.
+ * fetch workflow.md content. Ships three first-class offline bundled templates:
+ * - `native`: upstream standard Trellis workflow (`trellis/workflow.md`)
+ * - `academic`: scientific research-first workflow (`trellis/workflows/academic.md`)
+ * - `quant-lean`: agile quantitative / full-stack inline workflow (`trellis/workflows/quant-lean.md`)
  *
  * Boundary: command-layer callers (init.ts, commands/workflow.ts) should NOT
  * touch raw marketplace structures. They go through `resolveWorkflowTemplate`
@@ -16,7 +16,11 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
-import { workflowMdTemplate } from "../templates/trellis/index.js";
+import {
+  workflowMdTemplate,
+  academicWorkflowMdTemplate,
+  quantLeanWorkflowMdTemplate,
+} from "../templates/trellis/index.js";
 import {
   TIMEOUTS,
   TEMPLATE_INDEX_URL,
@@ -33,18 +37,28 @@ import {
  *
  * Treated as Trellis-managed for hash-tracking: when this id is selected by
  * `init --workflow` or `trellis workflow`, `.trellis/workflow.md` stays in
- * `.template-hashes.json`. Any other id is user-managed local workflow and
- * must be removed from the hash file (the durable-state contract in
- * design.md "Durable-state contract").
+ * `.template-hashes.json`. Any other id (including `academic` and `quant-lean`)
+ * is user-selected local workflow and must be removed from the hash file so
+ * `trellis update` does not overwrite it with `native`.
  */
 export const NATIVE_WORKFLOW_ID = "native";
+export const ACADEMIC_WORKFLOW_ID = "academic";
+export const QUANT_LEAN_WORKFLOW_ID = "quant-lean";
+
+export const BUNDLED_WORKFLOW_IDS = [
+  NATIVE_WORKFLOW_ID,
+  ACADEMIC_WORKFLOW_ID,
+  QUANT_LEAN_WORKFLOW_ID,
+] as const;
+
+export type BundledWorkflowId = (typeof BUNDLED_WORKFLOW_IDS)[number];
 
 /**
  * Resolved workflow template entry.
  *
  * `content` is the workflow.md body bytes (LF-normalized in storage).
  * `path` is the marketplace-relative path for remote entries, or
- *   `bundled:trellis/workflow.md` for the native virtual entry.
+ *   `bundled:trellis/...` for bundled offline entries.
  */
 export interface ResolvedWorkflowTemplate {
   id: string;
@@ -84,26 +98,54 @@ export class WorkflowResolveError extends Error {
   }
 }
 
-/**
- * Bundled native workflow entry — virtual, resolved without network access.
- */
-function nativeListingEntry(): WorkflowTemplateListing {
-  return {
+const BUNDLED_TEMPLATES: readonly ResolvedWorkflowTemplate[] = [
+  {
     id: NATIVE_WORKFLOW_ID,
     type: "workflow",
     name: "Native Trellis Workflow",
     description:
       "Default Trellis Plan / Execute / Finish workflow bundled with the CLI",
     path: "bundled:trellis/workflow.md",
+    content: workflowMdTemplate,
     source: "bundled",
-  };
+  },
+  {
+    id: ACADEMIC_WORKFLOW_ID,
+    type: "workflow",
+    name: "Academic Research Workflow",
+    description:
+      "Research-first, engineering-light 3-phase scientific workflow with scoped work context and research records",
+    path: "bundled:trellis/workflows/academic.md",
+    content: academicWorkflowMdTemplate,
+    source: "bundled",
+  },
+  {
+    id: QUANT_LEAN_WORKFLOW_ID,
+    type: "workflow",
+    name: "Quant-Lean Engineering Workflow",
+    description:
+      "Agile quantitative & full-stack inline short-path workflow with strict worktree and data-safety boundaries",
+    path: "bundled:trellis/workflows/quant-lean.md",
+    content: quantLeanWorkflowMdTemplate,
+    source: "bundled",
+  },
+];
+
+function bundledListingEntries(): WorkflowTemplateListing[] {
+  return BUNDLED_TEMPLATES.map(({ content: _content, ...meta }) => ({
+    ...meta,
+  }));
 }
 
-function nativeResolvedEntry(): ResolvedWorkflowTemplate {
-  return {
-    ...nativeListingEntry(),
-    content: workflowMdTemplate,
-  };
+function resolveBundledWorkflow(
+  id: string,
+): ResolvedWorkflowTemplate | undefined {
+  const found = BUNDLED_TEMPLATES.find((entry) => entry.id === id);
+  return found ? { ...found } : undefined;
+}
+
+export function isBundledWorkflowId(id: string): id is BundledWorkflowId {
+  return (BUNDLED_WORKFLOW_IDS as readonly string[]).includes(id);
 }
 
 function parseSourceOrThrow(source: string): RegistrySource {
@@ -146,14 +188,15 @@ async function fetchWorkflowEntries(
 }
 
 /**
- * List available workflow templates from the default marketplace (or a
- * user-supplied source). The bundled native entry is always included first.
+ * List available workflow templates from bundled offline templates and the
+ * default marketplace (or a user-supplied source). The bundled `native` entry
+ * is always included first, followed by `academic` and `quant-lean`.
  *
  * Returns metadata only — no content is fetched. Use `resolveWorkflowTemplate`
  * to fetch the actual workflow.md bytes for a chosen id.
  *
- * Network errors are surfaced as `errorMessage`. The native entry is still
- * returned so callers can fall back to it offline.
+ * Network errors are surfaced as `errorMessage`. All bundled entries are still
+ * returned so callers can use them offline.
  */
 export async function listWorkflowTemplates(
   options: WorkflowResolveOptions = {},
@@ -161,7 +204,8 @@ export async function listWorkflowTemplates(
   templates: WorkflowTemplateListing[];
   errorMessage?: string;
 }> {
-  const result: WorkflowTemplateListing[] = [nativeListingEntry()];
+  const result: WorkflowTemplateListing[] = bundledListingEntries();
+  const bundledIds = new Set<string>(BUNDLED_WORKFLOW_IDS);
 
   let registry: RegistrySource | undefined;
   let indexUrl = TEMPLATE_INDEX_URL;
@@ -177,7 +221,7 @@ export async function listWorkflowTemplates(
 
   for (const t of fetched.templates) {
     if (t.type !== "workflow") continue;
-    if (t.id === NATIVE_WORKFLOW_ID) continue;
+    if (bundledIds.has(t.id)) continue;
     result.push({
       id: t.id,
       type: "workflow",
@@ -194,7 +238,7 @@ export async function listWorkflowTemplates(
 /**
  * Resolve a workflow id to its content.
  *
- * - `native` → bundled `workflowMdTemplate` (offline, never errors).
+ * - `native` / `academic` / `quant-lean` → bundled templates (offline, never errors).
  * - other id → fetch index via `template-fetcher`, find the matching
  *   `type: "workflow"` entry, then fetch its single file content.
  *
@@ -204,8 +248,14 @@ export async function resolveWorkflowTemplate(
   id: string,
   options: WorkflowResolveOptions = {},
 ): Promise<ResolvedWorkflowTemplate> {
-  if (id === NATIVE_WORKFLOW_ID) {
-    return nativeResolvedEntry();
+  if (!options.source) {
+    const bundled = resolveBundledWorkflow(id);
+    if (bundled) {
+      return bundled;
+    }
+  } else if (id === NATIVE_WORKFLOW_ID) {
+    const native = resolveBundledWorkflow(NATIVE_WORKFLOW_ID);
+    if (native) return native;
   }
 
   let registry: RegistrySource | undefined;
@@ -226,9 +276,12 @@ export async function resolveWorkflowTemplate(
     (t) => t.id === id && t.type === "workflow",
   );
   if (!entry) {
-    const available = fetched.templates
-      .filter((t) => t.type === "workflow")
-      .map((t) => t.id);
+    const available = [
+      ...BUNDLED_WORKFLOW_IDS,
+      ...fetched.templates
+        .filter((t) => t.type === "workflow" && !isBundledWorkflowId(t.id))
+        .map((t) => t.id),
+    ];
     const hint =
       available.length > 0
         ? ` Available workflow templates: ${available.join(", ")}`
@@ -317,9 +370,6 @@ async function fetchWorkflowFileGit(
   registry: RegistrySource,
   relativePath: string,
 ): Promise<string> {
-  // Single shallow clone of the registry ref, then read one file. We don't
-  // share clone state with template-fetcher's downloadGitRegistryPath because
-  // workflow resolution is a single-file fetch (not a directory copy).
   const { execFile } = await import("node:child_process");
   const dir = await fs.promises.mkdtemp(
     path.join(os.tmpdir(), "trellis-workflow-"),

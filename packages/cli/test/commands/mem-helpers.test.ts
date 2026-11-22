@@ -69,6 +69,12 @@ describe("buildFilter", () => {
     expect(f.until).toBeUndefined();
   });
 
+  it("accepts antigravity as a platform filter", () => {
+    const f = buildFilter({ platform: "antigravity", global: true });
+    expect(f.platform).toBe("antigravity");
+    expect(f.cwd).toBeUndefined();
+  });
+
   it("accepts pi as a platform filter", () => {
     const f = buildFilter({ platform: "pi", global: true });
     expect(f.platform).toBe("pi");

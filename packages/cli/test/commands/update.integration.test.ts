@@ -401,10 +401,15 @@ describe("update() integration", () => {
       resolveBundledSkills(piCtx),
     );
 
-    const legacyContent = legacyPiSkillFiles.get(
+    const rawLegacyContent = legacyPiSkillFiles.get(
       ".pi/skills/trellis-update-spec/SKILL.md",
     );
-    expect(legacyContent).toBeDefined();
+    expect(rawLegacyContent).toBeDefined();
+    const legacyContent = `${rawLegacyContent}\n<!-- legacy pi-flavored skill -->\n`;
+    legacyPiSkillFiles.set(
+      ".pi/skills/trellis-update-spec/SKILL.md",
+      legacyContent,
+    );
     // Sanity: the Pi-flavored bytes actually differ from the shared neutral
     // bytes already on disk (otherwise this test wouldn't be exercising the
     // reported bug at all).
@@ -891,7 +896,7 @@ describe("update() integration", () => {
       "Local 0.5.10 config customization that must survive update.",
     );
     expect(updatedConfig).toContain("Session Auto-Commit");
-    expect(updatedConfig).toContain("session_auto_commit: true");
+    expect(updatedConfig).toContain("session_auto_commit: false");
 
     // User-modified template files are skipped under skipAll and their hashes
     // are not rewritten to bless the local modification as a template.
@@ -909,9 +914,9 @@ describe("update() integration", () => {
   it("#13 user-edited spec/guides files are preserved after update with force", async () => {
     await setupProject();
 
-    // User customizes a spec guides file
+    // User creates and customizes a spec guides file
     const guidesIndex = path.join(tmpDir, PATHS.SPEC, "guides", "index.md");
-    expect(fs.existsSync(guidesIndex)).toBe(true);
+    fs.mkdirSync(path.dirname(guidesIndex), { recursive: true });
     const customContent = "# My Custom Guides\n\nEdited by user.\n";
     fs.writeFileSync(guidesIndex, customContent);
 
@@ -1086,7 +1091,7 @@ describe("update() integration", () => {
     expect(fs.existsSync(targetPath)).toBe(true);
   });
 
-  it("#15a backfills .gitattributes journal merge=union rule when missing (#415)", async () => {
+  it("#15a leaves .gitattributes opt-in during update unless created explicitly (#415)", async () => {
     await setupProject();
 
     const gitattributesPath = path.join(tmpDir, ".gitattributes");
@@ -1094,8 +1099,7 @@ describe("update() integration", () => {
 
     await update({ force: true });
 
-    const content = fs.readFileSync(gitattributesPath, "utf-8");
-    expect(content).toContain(".trellis/workspace/*/journal-*.md merge=union");
+    expect(fs.existsSync(gitattributesPath)).toBe(false);
   });
 
   it("#15b does not duplicate an existing user journal merge=union rule (#415)", async () => {

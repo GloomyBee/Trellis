@@ -65,5 +65,10 @@ export function sameProject(
   if (!sessionCwd) return false;
   const a = path.resolve(sessionCwd);
   const b = path.resolve(target);
+  if (process.platform === "win32") {
+    const aLc = a.toLowerCase();
+    const bLc = b.toLowerCase();
+    return aLc === bLc || aLc.startsWith(bLc + path.sep);
+  }
   return a === b || a.startsWith(b + path.sep);
 }

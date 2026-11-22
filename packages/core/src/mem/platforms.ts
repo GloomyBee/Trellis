@@ -4,6 +4,12 @@
  */
 
 import {
+  antigravityExtractDialogue,
+  antigravityListSessions,
+  antigravitySearch,
+  collectAntigravityTurnsAndEvents,
+} from "./adapters/antigravity.js";
+import {
   claudeExtractDialogue,
   claudeListSessions,
   claudeSearch,
@@ -80,6 +86,13 @@ export interface MemPlatformAdapter {
 }
 
 export const MEM_PLATFORMS: Record<MemSourceKind, MemPlatformAdapter> = {
+  antigravity: {
+    phaseSupported: true,
+    list: (f, warnings) => antigravityListSessions(f, warnings),
+    extract: (s, warnings) => antigravityExtractDialogue(s, warnings),
+    search: (s, kw, warnings) => antigravitySearch(s, kw, warnings),
+    collect: (s, warnings) => collectAntigravityTurnsAndEvents(s, warnings),
+  },
   claude: {
     phaseSupported: true,
     list: (f) => claudeListSessions(f),

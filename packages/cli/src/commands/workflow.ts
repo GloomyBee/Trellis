@@ -1,13 +1,12 @@
 /**
- * `trellis workflow` command — list and switch the active `.trellis/workflow.md`.
+ * `trellis workflow` command — list, switch, and save workflow templates.
  *
  * Behavior contracts:
  *
  * - Hash boundary: after writing native content, refresh the
  *   `.trellis/workflow.md` entry in `.template-hashes.json`. After writing
- *   any non-native content, remove that entry. This prevents `trellis update`
- *   from silently restoring native bytes over a user-selected variant
- *   (see design.md "Durable-state contract").
+ *   any non-native content (`academic`, `quant-lean`, or marketplace), remove
+ *   that entry so `trellis update` does not silently restore native bytes.
  *
  * - Modified-file protection: if the on-disk workflow has been edited (hash
  *   mismatch and it isn't already byte-identical to the chosen template),
@@ -16,6 +15,12 @@
  *
  * - `--create-new`: never touches `.trellis/workflow.md`; writes
  *   `.trellis/workflow.md.new` and leaves the hash file alone.
+ *
+ * - `--save <id>`: resolves a template (`--template <src>` when given, else
+ *   `<id>`) through the same pipeline and writes it to the per-task variant
+ *   library (`.trellis/workflows/<id>.md`) instead of `.trellis/workflow.md`.
+ *   Library files are user-managed by definition: this path never touches
+ *   `.trellis/workflow.md` or `.template-hashes.json`.
  */
 
 import fs from "node:fs";
@@ -40,6 +45,7 @@ import {
   type ResolvedWorkflowTemplate,
   type WorkflowTemplateListing,
 } from "../utils/workflow-resolver.js";
+import { writeFileAtomic } from "../utils/atomic-write.js";
 
 export interface WorkflowCommandOptions {
   template?: string;
@@ -47,10 +53,35 @@ export interface WorkflowCommandOptions {
   list?: boolean;
   force?: boolean;
   createNew?: boolean;
+  save?: string;
 }
+
+export interface CreateWorkflowOptions {
+  skipDefaults?: boolean;
+}
+
+/**
+ * Per-task workflow variant library. Files here are user-managed: never
+ * hash-tracked, never touched by `trellis update`.
+ */
+const WORKFLOWS_LIB_REL = `${DIR_NAMES.WORKFLOW}/workflows`;
+
+/**
+ * Library id charset — must match `common/workflow_selection.py` so a saved id
+ * is resolvable and cannot traverse paths.
+ */
+const WORKFLOW_ID_RE = /^[A-Za-z0-9_-]+$/;
 
 function workflowFilePath(cwd: string): string {
   return path.join(cwd, PATHS.WORKFLOW_GUIDE_FILE);
+}
+
+function workflowsLibraryDir(cwd: string): string {
+  return path.join(cwd, WORKFLOWS_LIB_REL);
+}
+
+function workflowLibraryPath(cwd: string, id: string): string {
+  return path.join(workflowsLibraryDir(cwd), `${id}.md`);
 }
 
 function isInteractive(): boolean {
@@ -68,6 +99,26 @@ function printListing(templates: WorkflowTemplateListing[]): void {
     if (t.description) {
       console.log(chalk.gray(`    ${t.description}`));
     }
+  }
+  console.log("");
+}
+
+/**
+ * `--list` addition: ids already saved to the per-task variant library on
+ * disk. Skipped entirely when the directory is absent or empty.
+ */
+function printLibraryListing(cwd: string): void {
+  const libDir = workflowsLibraryDir(cwd);
+  if (!fs.existsSync(libDir)) return;
+  const ids = fs
+    .readdirSync(libDir)
+    .filter((f) => f.endsWith(".md"))
+    .map((f) => f.slice(0, -".md".length))
+    .sort();
+  if (ids.length === 0) return;
+  console.log(chalk.cyan(`Library (${WORKFLOWS_LIB_REL}/):\n`));
+  for (const id of ids) {
+    console.log(`  ${chalk.green(id)}`);
   }
   console.log("");
 }
@@ -228,6 +279,229 @@ async function writeWorkflow(
 }
 
 /**
+ * The six breadcrumb statuses used by bundled workflow templates.
+ */
+const REQUIRED_WORKFLOW_STATE_IDS = [
+  "no_task",
+  "planning",
+  "planning-inline",
+  "in_progress",
+  "in_progress-inline",
+  "completed",
+];
+
+/**
+ * Soft parser-contract validation for saved library variants: warn (never
+ * block) when runtime markers that SessionStart / per-turn hooks and
+ * `get_context.py --mode phase` rely on are missing. Warnings go to stderr —
+ * stdout stays reserved for command output.
+ */
+export function warnAboutMissingMarkers(
+  content: string,
+  relPath: string,
+): void {
+  const problems: string[] = [];
+  if (!content.includes("## Phase Index")) {
+    problems.push('missing "## Phase Index" section');
+  }
+  if (!/^#### \d+\.\d+/m.test(content)) {
+    problems.push('no "#### X.Y" step heading');
+  }
+  const missingStates = REQUIRED_WORKFLOW_STATE_IDS.filter(
+    (id) => !content.includes(`[workflow-state:${id}]`),
+  );
+  if (missingStates.length > 0) {
+    problems.push(
+      `missing [workflow-state:*] blocks: ${missingStates.join(", ")}`,
+    );
+  }
+  if (problems.length === 0) return;
+  process.stderr.write(
+    chalk.yellow(
+      `\n⚠ ${relPath} is missing runtime parser markers:\n` +
+        problems.map((p) => `  - ${p}\n`).join("") +
+        "  Consumers degrade to generic breadcrumbs / partial phase detail where markers are absent.\n",
+    ),
+  );
+}
+
+/**
+ * `--save <id>`: resolve through the same template pipeline as `--template`
+ * (using `options.template ?? id` as the source template id) and write to the
+ * per-task variant library (`.trellis/workflows/<id>.md`). Never touches
+ * `.trellis/workflow.md` or `.template-hashes.json`.
+ */
+async function saveWorkflowToLibrary(
+  cwd: string,
+  saveId: string,
+  options: WorkflowCommandOptions,
+): Promise<void> {
+  if (!WORKFLOW_ID_RE.test(saveId)) {
+    throw new WorkflowCommandError(
+      `Invalid workflow id "${saveId}". Library ids must match [A-Za-z0-9_-]+ so per-task resolution can find the saved file.`,
+    );
+  }
+
+  const sourceTemplateId = options.template ?? saveId;
+  let template: ResolvedWorkflowTemplate;
+  try {
+    template = await resolveWorkflowTemplate(sourceTemplateId, {
+      source: options.marketplace,
+    });
+  } catch (err) {
+    if (err instanceof WorkflowResolveError) {
+      throw new WorkflowCommandError(err.message);
+    }
+    throw err;
+  }
+
+  const libDir = workflowsLibraryDir(cwd);
+  const destPath = path.join(libDir, `${saveId}.md`);
+  const destRel = `${WORKFLOWS_LIB_REL}/${saveId}.md`;
+  if (fs.existsSync(destPath) && !options.force) {
+    throw new WorkflowCommandError(
+      `${destRel} already exists. Re-run with --force to overwrite.`,
+    );
+  }
+  if (!fs.existsSync(libDir)) {
+    fs.mkdirSync(libDir, { recursive: true });
+  }
+  const finalContent = replacePythonCommandLiterals(template.content);
+  fs.writeFileSync(destPath, finalContent, "utf-8");
+  console.log(chalk.green(`  ✓ Saved "${template.id}" to ${destRel}`));
+
+  warnAboutMissingMarkers(finalContent, destRel);
+}
+
+export function setProjectDefaultWorkflow(cwd: string, id: string): void {
+  const configPath = path.join(cwd, DIR_NAMES.WORKFLOW, "config.yaml");
+  if (!fs.existsSync(configPath)) {
+    throw new WorkflowCommandError(
+      `Cannot set the project default because ${DIR_NAMES.WORKFLOW}/config.yaml is missing.`,
+    );
+  }
+
+  const content = fs.readFileSync(configPath, "utf-8");
+  const line = `default_workflow: ${id}`;
+  let next: string;
+  if (/^default_workflow\s*:/m.test(content)) {
+    next = content.replace(/^default_workflow\s*:.*$/m, line);
+  } else if (/^#\s*default_workflow\s*:/m.test(content)) {
+    next = content.replace(/^#\s*default_workflow\s*:.*$/m, line);
+  } else {
+    next = `${content.trimEnd()}\n\n${line}\n`;
+  }
+  writeFileAtomic(configPath, next);
+}
+
+export function setPersonalDefaultWorkflow(cwd: string, id: string): void {
+  const developerPath = path.join(cwd, PATHS.DEVELOPER_FILE);
+  if (!fs.existsSync(developerPath)) {
+    throw new WorkflowCommandError(
+      `Cannot set the personal default because ${PATHS.DEVELOPER_FILE} is missing. Run \`trellis init -u <name>\` first.`,
+    );
+  }
+
+  const content = fs.readFileSync(developerPath, "utf-8");
+  const line = `workflow=${id}`;
+  const next = /^workflow=.*$/m.test(content)
+    ? content.replace(/^workflow=.*$/m, line)
+    : `${content.trimEnd()}\n${line}\n`;
+  writeFileAtomic(developerPath, next);
+}
+
+async function chooseWorkflowDefaults(id: string): Promise<{
+  projectDefault: boolean;
+  personalDefault: boolean;
+}> {
+  const { projectDefault } = await inquirer.prompt<{
+    projectDefault: boolean;
+  }>([
+    {
+      type: "confirm",
+      name: "projectDefault",
+      message: `Set "${id}" as the project default in .trellis/config.yaml?`,
+      default: false,
+    },
+  ]);
+  const { personalDefault } = await inquirer.prompt<{
+    personalDefault: boolean;
+  }>([
+    {
+      type: "confirm",
+      name: "personalDefault",
+      message: `Set "${id}" as your personal default in .trellis/.developer?`,
+      default: false,
+    },
+  ]);
+  return { projectDefault, personalDefault };
+}
+
+/**
+ * Create a user-managed workflow variant from the bundled native workflow.
+ */
+export async function runCreateWorkflowCommand(
+  id: string,
+  options: CreateWorkflowOptions = {},
+): Promise<void> {
+  const cwd = process.cwd();
+  if (!fs.existsSync(path.join(cwd, DIR_NAMES.WORKFLOW))) {
+    throw new WorkflowCommandError(
+      "No .trellis/ directory found. Run `trellis init` first.",
+    );
+  }
+  if (!WORKFLOW_ID_RE.test(id)) {
+    throw new WorkflowCommandError(
+      `Invalid workflow id "${id}". Workflow ids must match [A-Za-z0-9_-]+.`,
+    );
+  }
+
+  const destPath = workflowLibraryPath(cwd, id);
+  const destRel = `${WORKFLOWS_LIB_REL}/${id}.md`;
+  if (fs.existsSync(destPath)) {
+    throw new WorkflowCommandError(
+      `${destRel} already exists. Choose another workflow id or edit the existing file.`,
+    );
+  }
+
+  fs.mkdirSync(path.dirname(destPath), { recursive: true });
+  const native = await resolveWorkflowTemplate(NATIVE_WORKFLOW_ID);
+  writeFileAtomic(destPath, replacePythonCommandLiterals(native.content));
+  console.log(chalk.green(`  ✓ Created ${destRel} from the native workflow`));
+
+  if (options.skipDefaults || !isInteractive()) return;
+
+  const defaults = await chooseWorkflowDefaults(id);
+  if (
+    defaults.projectDefault &&
+    !fs.existsSync(path.join(cwd, DIR_NAMES.WORKFLOW, "config.yaml"))
+  ) {
+    throw new WorkflowCommandError(
+      `Created ${destRel}, but cannot set the project default because ${DIR_NAMES.WORKFLOW}/config.yaml is missing.`,
+    );
+  }
+  if (
+    defaults.personalDefault &&
+    !fs.existsSync(path.join(cwd, PATHS.DEVELOPER_FILE))
+  ) {
+    throw new WorkflowCommandError(
+      `Created ${destRel}, but cannot set the personal default because ${PATHS.DEVELOPER_FILE} is missing. Run \`trellis init -u <name>\` first.`,
+    );
+  }
+
+  if (defaults.projectDefault) {
+    setProjectDefaultWorkflow(cwd, id);
+    console.log(
+      chalk.green(`  ✓ Set default_workflow: ${id} in .trellis/config.yaml`),
+    );
+  }
+  if (defaults.personalDefault) {
+    setPersonalDefaultWorkflow(cwd, id);
+    console.log(chalk.green(`  ✓ Set workflow=${id} in .trellis/.developer`));
+  }
+}
+
+/**
  * Distinct error class so `cli/index.ts` can format these as user errors
  * without dumping stack traces.
  */
@@ -254,9 +528,22 @@ export async function runWorkflowCommand(
       source: options.marketplace,
     });
     printListing(templates);
+    printLibraryListing(cwd);
     if (errorMessage) {
       console.log(chalk.yellow(`⚠ ${errorMessage}`));
     }
+    return;
+  }
+
+  // `--save <id>` populates the per-task variant library; supports optional
+  // `--template <sourceId>` (defaulting to `<id>`), never `--create-new`.
+  if (options.save !== undefined) {
+    if (options.createNew) {
+      throw new WorkflowCommandError(
+        "--save cannot be combined with --create-new.",
+      );
+    }
+    await saveWorkflowToLibrary(cwd, options.save, options);
     return;
   }
 
@@ -296,10 +583,6 @@ export async function runWorkflowCommand(
 
   await writeWorkflow(cwd, template, options);
 
-  // Best-effort warning: if the resolved workflow references
-  // `.trellis/agents/<name>.md` files that don't exist on disk, point the user
-  // at `trellis update` so `trellis channel spawn --agent <name>` doesn't fail
-  // mid-session. Non-blocking; never errors a successful write.
   warnAboutMissingAgents(cwd, template.content);
 }
 

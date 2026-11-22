@@ -7,6 +7,7 @@ Reads settings from .trellis/config.yaml with sensible defaults.
 
 from __future__ import annotations
 
+import re
 import sys
 from pathlib import Path
 
@@ -23,6 +24,14 @@ DEFAULT_SESSION_COMMIT_MESSAGE = "chore: record journal"
 DEFAULT_MAX_JOURNAL_LINES = 2000
 DEFAULT_SESSION_AUTO_COMMIT = False
 DEFAULT_CODEX_DISPATCH_MODE = "inline"
+DEFAULT_WORK_TYPES: tuple[str, ...] = (
+    "code",
+    "research",
+    "experiments",
+    "plotting",
+    "writing",
+)
+_WORK_TYPE_NAME_RE = re.compile(r"^[a-z0-9_-]+$")
 
 CONFIG_FILE = "config.yaml"
 
@@ -170,6 +179,66 @@ def get_codex_dispatch_mode(repo_root: Path | None = None) -> str:
         file=sys.stderr,
     )
     return "inline"
+
+
+def get_default_workflow(repo_root: Path | None = None) -> str | None:
+    """Return the team-shared default workflow id from config.yaml.
+
+    Reads the top-level ``default_workflow`` key — a slug naming a variant in
+    ``.trellis/workflows/<id>.md`` (or a bundled workflow id). Returns None when
+    unset or blank. Fail-open: a missing or non-string value means "no team
+    default" without per-turn warning noise.
+    """
+    config = _load_config(repo_root)
+    raw = config.get("default_workflow")
+    if not isinstance(raw, str):
+        return None
+    return raw.strip() or None
+
+
+def get_work_types(repo_root: Path | None = None) -> tuple[str, ...]:
+    """Return configured work types for ``get_context.py --mode work``.
+
+    Reads top-level ``work_types`` from ``.trellis/config.yaml`` (as a YAML list,
+    flow sequence ``[a, b]``, or comma-separated string). When omitted, returns
+    ``DEFAULT_WORK_TYPES`` (``code, research, experiments, plotting, writing``).
+    """
+    config = _load_config(repo_root)
+    raw = config.get("work_types")
+    if raw is None:
+        return DEFAULT_WORK_TYPES
+
+    entries: list[str]
+    if isinstance(raw, str):
+        entries = raw.split(",")
+    elif isinstance(raw, (list, tuple)):
+        entries = []
+        for item in raw:
+            entries.extend(str(item).split(","))
+    else:
+        print(
+            f"[WARN] invalid work_types value in config.yaml: {raw!r}; using defaults",
+            file=sys.stderr,
+        )
+        return DEFAULT_WORK_TYPES
+
+    parsed: list[str] = []
+    for token in entries:
+        normalized = token.strip().lower()
+        if not normalized:
+            continue
+        if not _WORK_TYPE_NAME_RE.match(normalized):
+            print(
+                f"[WARN] ignoring invalid work_types entry {token!r} in config.yaml",
+                file=sys.stderr,
+            )
+            continue
+        if normalized not in parsed:
+            parsed.append(normalized)
+
+    if not parsed:
+        return DEFAULT_WORK_TYPES
+    return tuple(parsed)
 
 
 DEFAULT_CONTEXT_INJECTION_MAX_FILE_BYTES = 32768

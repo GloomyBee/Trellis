@@ -1,10 +1,27 @@
-# Research-first defaults. See workflow.md for behavior.
+# Lightweight defaults. See workflow.md for behavior.
+
+#-------------------------------------------------------------------------------
+# Session Auto-Commit
+#-------------------------------------------------------------------------------
 # Journals remain available on request, never a required completion step.
 session_auto_commit: false
 
+#-------------------------------------------------------------------------------
+# Codex (dispatch behavior)
+#-------------------------------------------------------------------------------
 # Main-session work by default; independent specialist work may be delegated.
 codex:
   dispatch_mode: inline
+
+#-------------------------------------------------------------------------------
+# Default workflow
+#-------------------------------------------------------------------------------
+# Team-shared default workflow for tasks that do not pin one (academic, quant-lean, native, or saved variant).
+# Resolution precedence: task.json workflow > .developer workflow= > default_workflow > .trellis/workflow.md
+# default_workflow: native
+
+# Optional custom work types for `get_context.py --mode work` (defaults to code,research,experiments,plotting,writing).
+# work_types: [code, research, experiments, plotting, writing]
 
 # Optional lifecycle hooks; each receives TASK_JSON_PATH.
 # hooks:
@@ -28,6 +45,13 @@ channel:
 #   max_file_bytes: 32768
 #   max_artifact_bytes: 65536
 #   max_total_bytes: 131072
+
+# Optional path-scoped spec injection via frontmatter `paths:` globs under .trellis/spec/.
+# spec_injection:
+#   enabled: true
+#   max_spec_chars: 9400
+#   max_total_chars: 9500
+#   refresh_window_seconds: 2700
 
 # prompt_injection:
 #   skip_keyword: "no-trellis"

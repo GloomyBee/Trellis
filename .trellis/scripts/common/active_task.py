@@ -33,13 +33,14 @@ DIR_SHELL_TICKETS = "shell-tickets"
 # platform that works today.
 DIR_LEGACY_CURSOR_SHELL_TICKETS = "cursor-shell"
 SHELL_TICKET_TTL_SECONDS = 30
-TASK_SESSION_COMMANDS = {"start", "current", "finish"}
+TASK_SESSION_COMMANDS = {"create", "start", "current", "finish"}
 
 _SESSION_KEYS = ("session_id", "sessionId", "sessionID")
 _CONVERSATION_KEYS = ("conversation_id", "conversationId", "conversationID")
 _TRANSCRIPT_KEYS = ("transcript_path", "transcriptPath", "transcript")
 _NESTED_KEYS = ("input", "properties", "event", "hook_input", "hookInput")
 _KNOWN_PLATFORMS = {
+    "antigravity",
     "claude",
     "codex",
     "cursor",
@@ -120,6 +121,10 @@ _ENV_SESSION_KEYS: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("snow", ("SNOW_SESSION_ID",)),
 )
 _ENV_CONVERSATION_KEYS: tuple[tuple[str, tuple[str, ...]], ...] = (
+    # REAL in Antigravity 2.0 (verified 2026-11-22 in a live `run_command`
+    # PowerShell child: exports ANTIGRAVITY_CONVERSATION_ID matching hook stdin
+    # `conversationId` and `brain/<id>/.system_generated/logs/transcript.jsonl`).
+    ("antigravity", ("ANTIGRAVITY_CONVERSATION_ID",)),
     # REAL in cursor-agent (CLI), undocumented (verified 2026-08-05: the value
     # matches ~/.cursor/chats/<ws>/<id>). The Cursor *IDE* is unverified — a
     # 2026-05 forum request for it drew no staff reply. The invented
@@ -426,7 +431,7 @@ def _pending_ticket_matches_args(ticket: dict[str, Any], repo_root: Path) -> boo
             continue
         if command_name != "start":
             return True
-        task_ref = args[1] if len(args) > 1 else None
+        task_ref = next((a for a in args[1:] if not a.startswith("-")), None)
         if _task_refs_match(_string_value(subcommand.get("task_ref")), task_ref, repo_root):
             return True
 

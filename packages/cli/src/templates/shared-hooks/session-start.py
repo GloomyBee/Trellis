@@ -469,6 +469,9 @@ def _check_legacy_spec(trellis_dir: Path, is_mono: bool, packages: dict) -> str 
     """Check for legacy spec directory structure in monorepo.
 
     Returns warning message if legacy structure detected, None otherwise.
+    Intentional flat root-level spec layouts (e.g. `.trellis/spec/index.md` or
+    `.trellis/spec/{backend,frontend,domains,runtime}/` without nested
+    `spec/<pkg>/<layer>/index.md`) are valid and do not trigger false warnings.
     """
     if not is_mono or not packages:
         return None
@@ -487,6 +490,34 @@ def _check_legacy_spec(trellis_dir: Path, is_mono: bool, packages: dict) -> str 
 
     if not has_legacy:
         return None
+
+    # Detect whether any configured package uses nested `spec/<pkg>/<layer>/index.md`.
+    has_nested_pkg_spec = False
+    for pkg_name in packages.keys():
+        pkg_spec_dir = spec_dir / pkg_name
+        if not pkg_spec_dir.is_dir():
+            continue
+        try:
+            if any(
+                child.is_dir() and (child / "index.md").is_file()
+                for child in pkg_spec_dir.iterdir()
+            ):
+                has_nested_pkg_spec = True
+                break
+        except OSError:
+            continue
+
+    if not has_nested_pkg_spec:
+        has_flat_root_spec = (
+            (spec_dir / "index.md").is_file()
+            or any((spec_dir / name).is_dir() for name in ("domains", "runtime"))
+            or any(
+                (spec_dir / f"{wt}.md").is_file()
+                for wt in ("code", "research", "experiments", "plotting", "writing")
+            )
+        )
+        if has_flat_root_spec:
+            return None
 
     # Check which packages are missing spec/<pkg>/ directory
     missing = [
@@ -605,7 +636,7 @@ def _collect_spec_index_paths(trellis_dir: Path, allowed_pkgs: set | None) -> li
 
 def _get_work_summary(trellis_dir: Path, hook_input: dict) -> str:
     try:
-        from common.packages_context import get_work_context_text
+        from common.packages_context import get_work_context_text  # type: ignore[import-not-found]
 
         active = _resolve_active_task(trellis_dir, hook_input)
         return get_work_context_text(
@@ -721,6 +752,21 @@ def _strip_breadcrumb_tag_blocks(content: str) -> str:
     return re.sub(r"\n{3,}", "\n\n", stripped).strip()
 
 
+def _resolve_workflow_md(root: Path, input_data: dict) -> Path:
+    """Resolve the active task's workflow file, falling back to the global one."""
+    try:
+        scripts_dir = root / ".trellis" / "scripts"
+        if str(scripts_dir) not in sys.path:
+            sys.path.insert(0, str(scripts_dir))
+        from common.workflow_selection import resolve_workflow_md  # type: ignore[import-not-found]
+
+        return resolve_workflow_md(
+            root, input_data, platform=_detect_platform(input_data)
+        )
+    except Exception:
+        return root / ".trellis" / "workflow.md"
+
+
 def _build_workflow_overview(workflow_path: Path) -> str:
     """Inject only the compact Phase Index summary for SessionStart."""
     content = read_file(workflow_path)
@@ -806,7 +852,7 @@ Trellis compact SessionStart context. Use it to orient the session; load details
     output.write("\n</current-state>\n\n")
 
     output.write("<trellis-workflow>\n")
-    output.write(_build_workflow_overview(trellis_dir / "workflow.md"))
+    output.write(_build_workflow_overview(_resolve_workflow_md(project_dir, hook_input)))
     output.write("\n</trellis-workflow>\n\n")
 
     output.write("<guidelines>\n")

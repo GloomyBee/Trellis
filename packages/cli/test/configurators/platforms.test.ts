@@ -642,28 +642,32 @@ describe("configurePlatform", () => {
     }
   });
 
-  it("configurePlatform('antigravity') creates .agent/workflows directory", async () => {
+  it("configurePlatform('antigravity') creates .agents hooks and shared skills without legacy .agent/workflows", async () => {
     await configurePlatform("antigravity", tmpDir);
-    expect(fs.existsSync(path.join(tmpDir, ".agent", "workflows"))).toBe(true);
+    expect(fs.existsSync(path.join(tmpDir, ".agents", "hooks.json"))).toBe(
+      true,
+    );
+    expect(
+      fs.existsSync(
+        path.join(tmpDir, ".agents", "hooks", "trellis_agy_hook.py"),
+      ),
+    ).toBe(true);
+    expect(fs.existsSync(path.join(tmpDir, ".agents", "skills"))).toBe(true);
+    expect(fs.existsSync(path.join(tmpDir, ".agent", "workflows"))).toBe(false);
   });
 
-  it("configurePlatform('antigravity') writes all workflow templates from common source", async () => {
+  it("configurePlatform('antigravity') writes byte-identical shared skills to Gemini CLI and Pi", async () => {
     await configurePlatform("antigravity", tmpDir);
 
-    const expected = resolveCommands(AI_TOOLS.antigravity.templateContext);
-    const workflowsRoot = path.join(tmpDir, ".agent", "workflows");
-    const actualNames = fs
-      .readdirSync(workflowsRoot, { withFileTypes: true })
-      .filter((entry) => entry.isFile())
-      .map((entry) => entry.name.replace(/\.md$/, ""))
-      .sort();
+    const agyTemplates = collectPlatformTemplates("antigravity");
+    const geminiTemplates = collectPlatformTemplates("gemini");
+    expect(agyTemplates).toBeInstanceOf(Map);
+    expect(geminiTemplates).toBeInstanceOf(Map);
 
-    expect(actualNames).toEqual(expected.map((c) => c.name).sort());
-
-    for (const cmd of expected) {
-      const workflowPath = path.join(workflowsRoot, `${cmd.name}.md`);
-      expect(fs.existsSync(workflowPath)).toBe(true);
-      expect(fs.readFileSync(workflowPath, "utf-8")).toBe(cmd.content);
+    for (const [relPath, content] of agyTemplates ?? []) {
+      if (relPath.startsWith(".agents/skills/")) {
+        expect(geminiTemplates?.get(relPath), relPath).toBe(content);
+      }
     }
   });
 

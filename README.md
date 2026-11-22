@@ -1,30 +1,68 @@
-# Research-first, Engineering-light fork
+# Personal Unified Distro: Academic + Quant-Lean + Antigravity 2.0
 
-This personal fork is based on upstream v0.6.17. The `research-light` branch
-changes the default native workflow, task runtime and the currently used
-Claude/Codex/OpenCode/Pi entry points. Other platform integrations and optional
-workflow variants are retained, not exhaustively customized.
+This personal distribution (`GloomyBee/Trellis`) upgrades the `research-light` fork on top of upstream `mindfold-ai/Trellis` (`v0.6.17` + `main` `#629` + `v0.7` per-task workflow selection and path-scoped spec matching), decoupling built-in workflows into three zero-network templates and promoting **Antigravity 2.0** to a first-class platform across `init`, lifecycle hooks, `active_task.py`, `trellis mem`, and global native plugins.
 
-Small changes are direct; long-running tasks use task.json + one delivery PRD. Agents,
-context manifests, journals and Git operations are optional. Archive preserves
-status unless `--completed` is explicit. Numerical and scientific claims still
-require appropriate evidence. Shared specs are flat: `index.md`, `code.md`,
-`experiments.md`, `plotting.md`, `writing.md`, `research.md`; load the relevant
-bodies with `get_context.py --mode work` and the selected work types/package.
-Lasting scientific reasoning lives in the owning package's
-`docs/research/<topic>.md`, with current research state above substantive stage
-records and links to runs. PRDs link that record and track delivery scope/status.
-See [.trellis/workflow.md](.trellis/workflow.md).
+### 1. Three Bundled Offline Workflow Templates (`academic` / `quant-lean` / `native`)
 
-Build this checkout with `corepack pnpm install --frozen-lockfile` and
-`corepack pnpm build` when a pnpm shim is on PATH. Without a shim, run
-`corepack pnpm --filter @mindfoldhq/trellis-core exec tsc`, then
-`corepack pnpm --filter @mindfoldhq/trellis exec tsc`, and from `packages/cli`
-run `node scripts/copy-templates.js`. Run `node packages/cli/bin/trellis.js` from this checkout
-(or use its absolute path from a target project). Review customized local files
-when applying updates; do not blindly force overwrite project rules.
-The public npm package is upstream, not this fork. No npm release is made here.
-Upstream AGPL-3.0 licensing is unchanged.
+Switch or initialize without network access via `--workflow <id>` or per-task `.trellis/workflows/<id>.md` (`1. task.json["workflow"]` → `2. .trellis/.developer` → `3. .trellis/config.yaml default_workflow` → `4. .trellis/workflow.md`):
+
+- **`academic`**: Research-first 3-phase flow (`Plan` → `Execute` → `Finish`), three-level scientific verification (execution vs. numerical accuracy vs. scientific claim), `get_context.py --mode work` flat discipline specs (`code,research,experiments,plotting,writing`), and owning-package `docs/research/<topic>.md` records with automatic `## 当前研究状态` top-status truncation and preservation of negative / No-Go results.
+- **`quant-lean`**: Agile quant & full-stack engineering short path — ordinary tasks run inline with zero mandatory task/manifest ceremony; complex work uses a single `prd.md` (`task.py start <task> --allow-empty-context`); one writer per worktree; strict prohibition on real business data, production databases, or live external providers during routine validation; proportional regressions + static checks with zero automatic audit loops; `session_auto_commit: false` (no Git writes without explicit user authorization).
+- **`native`**: Upstream standard 4-phase engineering workflow with sub-agent context manifests, retained for full upstream compatibility.
+
+```bash
+# Initialize with Antigravity 2.0 + quant-lean (or academic / native)
+node packages/cli/bin/trellis.js init -u your-name --antigravity --workflow quant-lean -y
+
+# Save a secondary workflow into .trellis/workflows/academic.md for per-task hybrid use
+node packages/cli/bin/trellis.js workflow --template academic --save academic
+```
+
+### 2. First-Class Antigravity 2.0 Integration (`--antigravity` v2)
+
+`trellis init --antigravity` generates the Antigravity 2.0 customization surface under `.agents/` (replacing legacy v1 `.agent/workflows/`):
+
+- **Shared `.agents/skills/`**: Neutral-rendered Trellis workflow and bundled skills, byte-identical with Gemini CLI, Codex, and Pi Agent (zero hash collisions in multi-tool repos).
+- **`.agents/hooks.json` & `.agents/hooks/trellis_agy_hook.py`**:
+  - `SessionStart` (`timeout: 8`s): In-process context & `workflow_selection` resolution, single `git status --porcelain=v2 --branch`, `--mode work` research-state truncation, initial state fingerprint, and `~/.trellis/mem/antigravity-index.jsonl` registration.
+  - `PreInvocation` (`timeout: 3`s): Fingerprint-deduplicated `[workflow-state:<status>]` injection (returns `{}` when unchanged so `systemMessage` never accumulates across tool loops; honors `no-trellis`).
+  - `PreToolUse` (`matcher: "run_command"`, `timeout: 3`s): Four-tier command gate (`deny` destructive `git reset --hard` / `git clean -f` / `git restore .` / `git push --force` / `DROP DATABASE` / `TRUNCATE TABLE`; `force_ask` `git commit|push|merge|rebase|...` and committing `task.py archive`; `allow` read-only Git and local `.trellis/scripts/{task,get_context,get_developer}.py`; `ask` default fallback respecting Always Allow cache).
+  - `Stop` (`timeout: 3`s): Expired shell-ticket cleanup, strict `continuationActive` / `NO_TOOL_CALL` / `fullyIdle` loop guard, and one-shot `task.json` syntax corruption check.
+- **Native Session Binding**: `active_task.py` natively resolves `ANTIGRAVITY_CONVERSATION_ID` (plus `create` in `TASK_SESSION_COMMANDS` and leading-flag-safe `start` matching), binding `task.py create|start|current|finish` to `.trellis/.runtime/sessions/antigravity_<conversationId>.json` with zero command rewriting.
+
+### 3. `trellis mem --platform antigravity`
+
+Query local Antigravity 2.0 conversation logs (`~/.gemini/{antigravity,antigravity-cli,antigravity-ide}/brain/<id>/.system_generated/logs/transcript.jsonl` with on-demand `transcript_full.jsonl` fallback for `truncated_fields`):
+
+```bash
+node packages/cli/bin/trellis.js mem projects --platform antigravity
+node packages/cli/bin/trellis.js mem list --platform antigravity --cwd .
+node packages/cli/bin/trellis.js mem search "keyword" --platform antigravity
+node packages/cli/bin/trellis.js mem extract <session-id> --platform antigravity --phase brainstorm
+```
+
+### 4. Global Reusable Antigravity Plugin Export
+
+Export a self-contained native Antigravity 2.0 plugin bundle (`plugin.json` + root-level `hooks.json` + `hooks/trellis_agy_hook.py` + frontmatter-free `rules/AGENTS.md` + `skills/`, auto no-op outside `.trellis/` repos):
+
+```bash
+# Export to any directory for inspection or testing
+node packages/cli/bin/trellis.js export-agy-plugin --out ./dist-plugin/trellis-agy
+# or via standalone script:
+node scripts/export-antigravity-plugin.mjs --out ./dist-plugin/trellis-agy
+
+# Optional manual global install: export to ~/.gemini/config/plugins/trellis-agy
+```
+
+### 5. Local Build & Test
+
+```bash
+npx --yes pnpm@10.32.1 install
+npx --yes pnpm@10.32.1 build
+npx --yes pnpm@10.32.1 test
+```
+
+The public npm package is upstream (`mindfold-ai/Trellis`), not this fork. Upstream AGPL-3.0 licensing is unchanged.
 
 The original upstream introduction follows; its installation links and
 engineering-first descriptions refer to upstream behavior.

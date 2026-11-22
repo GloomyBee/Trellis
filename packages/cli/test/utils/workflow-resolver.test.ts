@@ -1,31 +1,96 @@
 /**
  * Unit tests for the workflow template resolver.
  *
- * Native resolution is offline (no fetch). Marketplace resolution is exercised
- * by stubbing `fetch` on the default Trellis marketplace URL.
+ * Bundled resolution (`native`, `academic`, `quant-lean`) is 100% offline
+ * (never invokes `fetch`). Marketplace resolution is exercised by stubbing
+ * `fetch` on the default Trellis marketplace URL.
  */
 
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import {
+  ACADEMIC_WORKFLOW_ID,
+  BUNDLED_WORKFLOW_IDS,
   NATIVE_WORKFLOW_ID,
+  QUANT_LEAN_WORKFLOW_ID,
   WorkflowResolveError,
   listWorkflowTemplates,
   resolveWorkflowTemplate,
 } from "../../src/utils/workflow-resolver.js";
-import { workflowMdTemplate } from "../../src/templates/trellis/index.js";
+import {
+  academicWorkflowMdTemplate,
+  quantLeanWorkflowMdTemplate,
+  workflowMdTemplate,
+} from "../../src/templates/trellis/index.js";
 
 afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-describe("resolveWorkflowTemplate(native)", () => {
-  it("returns the bundled native workflow content without network access", async () => {
-    // No fetch stub installed — proves we never call the network for native.
+describe("resolveWorkflowTemplate(bundled: native, academic, quant-lean)", () => {
+  it("resolves native workflow offline without network access", async () => {
+    const fetchSpy = vi.fn();
+    vi.stubGlobal("fetch", fetchSpy);
+
     const resolved = await resolveWorkflowTemplate(NATIVE_WORKFLOW_ID);
     expect(resolved.id).toBe(NATIVE_WORKFLOW_ID);
     expect(resolved.source).toBe("bundled");
     expect(resolved.content).toBe(workflowMdTemplate);
+    expect(fetchSpy).not.toHaveBeenCalled();
+  });
+
+  it("resolves academic workflow offline with research-first scientific contracts", async () => {
+    const fetchSpy = vi.fn();
+    vi.stubGlobal("fetch", fetchSpy);
+
+    const resolved = await resolveWorkflowTemplate(ACADEMIC_WORKFLOW_ID);
+    expect(resolved.id).toBe(ACADEMIC_WORKFLOW_ID);
+    expect(resolved.source).toBe("bundled");
+    expect(resolved.content).toBe(academicWorkflowMdTemplate);
+    expect(resolved.content).toContain("## Phase Index");
+    expect(resolved.content).toContain("## 当前研究状态");
+    expect(resolved.content).toContain("## 阶段记录");
+    expect(resolved.content).toContain("No-Go");
+    expect(resolved.content).toContain("--mode work");
+    for (const status of [
+      "no_task",
+      "planning",
+      "planning-inline",
+      "in_progress",
+      "in_progress-inline",
+      "completed",
+    ]) {
+      expect(resolved.content).toContain(`[workflow-state:${status}]`);
+    }
+    expect(fetchSpy).not.toHaveBeenCalled();
+  });
+
+  it("resolves quant-lean workflow offline with inline short-path & data-safety boundaries", async () => {
+    const fetchSpy = vi.fn();
+    vi.stubGlobal("fetch", fetchSpy);
+
+    const resolved = await resolveWorkflowTemplate(QUANT_LEAN_WORKFLOW_ID);
+    expect(resolved.id).toBe(QUANT_LEAN_WORKFLOW_ID);
+    expect(resolved.source).toBe("bundled");
+    expect(resolved.content).toBe(quantLeanWorkflowMdTemplate);
+    expect(resolved.content).toContain("## Phase Index");
+    expect(resolved.content).toContain("--allow-empty-context");
+    expect(resolved.content).toContain("One writer per worktree");
+    expect(resolved.content).toContain(
+      "Do not use real business data, production services or live external providers",
+    );
+    expect(resolved.content).toContain("session_auto_commit: false");
+    for (const status of [
+      "no_task",
+      "planning",
+      "planning-inline",
+      "in_progress",
+      "in_progress-inline",
+      "completed",
+    ]) {
+      expect(resolved.content).toContain(`[workflow-state:${status}]`);
+    }
+    expect(fetchSpy).not.toHaveBeenCalled();
   });
 });
 
@@ -159,21 +224,30 @@ describe("resolveWorkflowTemplate(marketplace)", () => {
 });
 
 describe("listWorkflowTemplates", () => {
-  it("always includes the bundled native entry first", async () => {
+  it("always includes all three bundled entries (native first) even offline", async () => {
     vi.stubGlobal(
       "fetch",
       vi.fn(async () => new Response("", { status: 500 })),
     );
     const { templates, errorMessage } = await listWorkflowTemplates();
     expect(errorMessage).toBeTruthy();
+    expect(templates.map((t) => t.id)).toEqual([...BUNDLED_WORKFLOW_IDS]);
     expect(templates[0].id).toBe(NATIVE_WORKFLOW_ID);
-    expect(templates[0].source).toBe("bundled");
+    for (const t of templates) {
+      expect(t.source).toBe("bundled");
+    }
   });
 
-  it("includes workflow entries from the marketplace index", async () => {
+  it("includes workflow entries from the marketplace index without duplicating bundled ids", async () => {
     const index = {
       version: 1,
       templates: [
+        {
+          id: "native",
+          type: "workflow",
+          name: "Duplicate Native",
+          path: "workflows/native/workflow.md",
+        },
         {
           id: "tdd",
           type: "workflow",
@@ -203,9 +277,13 @@ describe("listWorkflowTemplates", () => {
 
     const { templates } = await listWorkflowTemplates();
     const ids = templates.map((t) => t.id);
-    expect(ids).toContain(NATIVE_WORKFLOW_ID);
-    expect(ids).toContain("tdd");
-    expect(ids).toContain("channel-driven-subagent-dispatch");
+    expect(ids).toEqual([
+      NATIVE_WORKFLOW_ID,
+      ACADEMIC_WORKFLOW_ID,
+      QUANT_LEAN_WORKFLOW_ID,
+      "tdd",
+      "channel-driven-subagent-dispatch",
+    ]);
     expect(ids).not.toContain("electron-fullstack");
   });
 });

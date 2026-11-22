@@ -40,6 +40,10 @@ import {
 import { writeFile, ensureDir } from "../utils/file-writer.js";
 import { replacePythonCommandLiterals } from "./shared.js";
 import {
+  isBundledWorkflowId,
+  NATIVE_WORKFLOW_ID,
+} from "../utils/workflow-resolver.js";
+import {
   sanitizePkgName,
   type ProjectType,
   type DetectedPackage,
@@ -62,10 +66,12 @@ export interface WorkflowOptions {
   packages?: DetectedPackage[];
   /** Package names that use remote templates (skip blank spec for these) */
   remoteSpecPackages?: Set<string>;
+  /** Selected workflow template id (native, academic, quant-lean, or marketplace id) */
+  workflowId?: string;
   /**
    * Optional override for `.trellis/workflow.md` content. When omitted the
    * bundled native template is written. Set by `init --workflow` (or
-   * `--workflow-source`) after the resolver has fetched marketplace content.
+   * `--workflow-source`) after the resolver has fetched content.
    * Caller is still responsible for removing the `.trellis/workflow.md` hash
    * entry for non-native workflows so update.ts treats them as user-managed.
    */
@@ -168,9 +174,15 @@ export async function createWorkflowStructure(
     await writeFile(path.join(cwd, PATHS.AGENTS, agentFile), content);
   }
 
-  // Native init leaves specs and journals to explicit user actions.
+  // Bundled workflows (native, academic, quant-lean) leave specs and journals to explicit user actions.
   ensureDir(path.join(cwd, PATHS.TASKS));
-  if (options?.workflowMdOverride === undefined) return;
+  const selectedId = options?.workflowId ?? NATIVE_WORKFLOW_ID;
+  if (
+    options?.workflowMdOverride === undefined ||
+    isBundledWorkflowId(selectedId)
+  ) {
+    return;
+  }
 
   ensureGitattributes(cwd);
 

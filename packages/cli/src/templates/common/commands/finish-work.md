@@ -1,6 +1,6 @@
 # Finish Work
 
-This finish-work entry point follows the shared workflow, not a separate checklist.
+This `{{CMD_REF:finish-work}}` entry point follows the shared workflow, not a separate checklist.
 
 Follow Phase 3 in `.trellis/workflow.md`. Use only the verification needed for
 the changed behavior or scientific claim. Follow Records and evidence there:

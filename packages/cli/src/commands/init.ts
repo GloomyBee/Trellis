@@ -38,9 +38,12 @@ import {
 } from "../utils/project-detector.js";
 import { initializeHashes, removeHash } from "../utils/template-hash.js";
 import {
+  ACADEMIC_WORKFLOW_ID,
   NATIVE_WORKFLOW_ID,
+  QUANT_LEAN_WORKFLOW_ID,
   resolveWorkflowTemplate,
 } from "../utils/workflow-resolver.js";
+import { setProjectDefaultWorkflow } from "./workflow.js";
 import {
   isCwdHomedir,
   homedirGuardMessage,
@@ -1403,6 +1406,7 @@ export async function init(options: InitOptions): Promise<void> {
       skipSpecTemplates: useRemoteTemplate,
       packages: monorepoPackages,
       remoteSpecPackages,
+      workflowId,
       workflowMdOverride,
     });
 
@@ -1472,10 +1476,15 @@ export async function init(options: InitOptions): Promise<void> {
 
   // Non-native workflow is user-managed local content. Drop the
   // `.trellis/workflow.md` hash entry so `trellis update` classifies it as
-  // modified and does not silently restore native bytes. See design.md
-  // "Durable-state contract".
+  // modified and does not silently restore native bytes.
   if (workflowMdOverride !== undefined && workflowId !== NATIVE_WORKFLOW_ID) {
     removeHash(cwd, PATHS.WORKFLOW_GUIDE_FILE);
+  }
+  if (
+    workflowId === ACADEMIC_WORKFLOW_ID ||
+    workflowId === QUANT_LEAN_WORKFLOW_ID
+  ) {
+    setProjectDefaultWorkflow(cwd, workflowId);
   }
 
   if (developerName) {

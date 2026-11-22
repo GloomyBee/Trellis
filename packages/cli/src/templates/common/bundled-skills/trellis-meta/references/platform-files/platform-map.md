@@ -13,7 +13,7 @@ This page lists common Trellis file locations in a user project by platform. Whe
 | Kilo | `--kilo` | `.kilocode/` | `.kilocode/skills/` | Usually none | `.kilocode/workflows/` |
 | Kiro | `--kiro` | `.kiro/` | `.kiro/skills/` | `.kiro/agents/` | `.kiro/hooks/` |
 | Gemini CLI | `--gemini` | `.gemini/` | `.agents/skills/` | `.gemini/agents/` | `.gemini/settings.json` + `.gemini/hooks/` |
-| Antigravity | `--antigravity` | `.agent/` | `.agent/skills/` | Usually none | `.agent/workflows/` |
+| Antigravity 2.0 | `--antigravity` | `.agents/` | `.agents/skills/` (shared) | Main-session + native subagents | `.agents/hooks.json` + `.agents/hooks/trellis_agy_hook.py` (or global plugin `trellis-agy`) |
 | Devin | `--devin` | `.devin/` | `.devin/skills/` | Usually none | `.devin/workflows/` |
 | Qoder | `--qoder` | `.qoder/` | `.qoder/skills/` | `.qoder/agents/` | `.qoder/hooks/` + `.qoder/settings.json` |
 | CodeBuddy | `--codebuddy` | `.codebuddy/` | `.codebuddy/skills/` | `.codebuddy/agents/` | `.codebuddy/hooks/` + `.codebuddy/settings.json` |
@@ -74,7 +74,7 @@ When changing behavior, inspect workflows and skills first. Do not assume Trelli
 
 ### Shared `.agents/skills/`
 
-Codex, Gemini CLI, Pi Agent, Kimi Code, and DeepSeek Harness (dsh) write the shared `.agents/skills/` layer. Some tools that support agentskills.io can also read this directory. If the user wants multiple compatible tools to share one skill, consider `.agents/skills/` first, but do not assume every platform reads it. ZCode keeps Trellis-managed skills under `.zcode/skills/`.
+Antigravity 2.0, Codex, Gemini CLI, Pi Agent, Kimi Code, and DeepSeek Harness (dsh) write the shared `.agents/skills/` layer using neutral placeholder rendering so coexisting platforms produce byte-identical `SKILL.md` files. Some tools that support agentskills.io can also read this directory. If the user wants multiple compatible tools to share one skill, consider `.agents/skills/` first, but do not assume every platform reads it. ZCode keeps Trellis-managed skills under `.zcode/skills/`.
 
 ## Decision Rules When Modifying Platform Files
 
@@ -110,3 +110,20 @@ Extension-backed platform. OMP native provider auto-discovers all subdirectories
 
 No `settings.json` — OMP scans `.omp/` subdirectories automatically.
 No Python hooks — hook-equivalent behavior lives in the TypeScript extension.
+
+### `.agents/` — Antigravity 2.0
+
+First-class Antigravity 2.0 platform integration replacing legacy `.agent/workflows/`:
+
+```text
+.agents/
+├── hooks.json                  # Lifecycle hooks (SessionStart, PreInvocation, PreToolUse, Stop; timeouts in seconds)
+├── hooks/
+│   └── trellis_agy_hook.py     # Windows-safe camelCase lifecycle bridge + 4-tier run_command safety gate
+└── skills/                     # Shared neutral Agent Skills (byte-identical with Gemini CLI / Codex / Pi)
+```
+
+- Hook subprocesses execute with CWD set to `.agents/`, so `hooks.json` invokes `python -X utf8 -W ignore hooks/trellis_agy_hook.py <event>` while the script resolves `.trellis/` upward from stdin `cwd` / `workspacePaths[0]`.
+- `PreInvocation` tracks per-conversation state fingerprints under `.trellis/.runtime/agy-hook-state/` so `systemMessage` steps are injected only on state transitions rather than accumulating on every tool loop turn.
+- Terminal `task.py` commands bind natively to the active conversation via `ANTIGRAVITY_CONVERSATION_ID` in `active_task.py`.
+- Can also be exported as a reusable global native plugin via `trellis export-agy-plugin --out <dir>` (`plugin.json` + root-level `hooks.json` + `hooks/trellis_agy_hook.py` + frontmatter-free `rules/AGENTS.md` + `skills/`).

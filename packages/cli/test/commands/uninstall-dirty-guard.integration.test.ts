@@ -38,7 +38,9 @@ function has(cmd: string, args: string[]): boolean {
     return false;
   }
 }
-const canRun = has("git", ["--version"]) && has("python3", ["--version"]);
+const canRun =
+  has("git", ["--version"]) &&
+  has(process.platform === "win32" ? "python" : "python3", ["--version"]);
 
 // eslint-disable-next-line @typescript-eslint/no-empty-function
 const noop = () => {};
@@ -77,8 +79,11 @@ describe.skipIf(!canRun)("uninstall uncommitted-data guard", () => {
   });
 
   it("detects a newly added spec file once the tree is committed", () => {
-    // Commit the init'd tree first so git reports the new file individually
-    // (an entirely-untracked .trellis collapses to the dir name instead).
+    // Seed .trellis/spec/index.md and commit first so git reports the new spec
+    // file individually rather than collapsing an untracked .trellis/spec/ dir.
+    const specIndex = path.join(tmpDir, ".trellis", "spec", "index.md");
+    fs.mkdirSync(path.dirname(specIndex), { recursive: true });
+    fs.writeFileSync(specIndex, "# Spec Index\n");
     git(tmpDir, "add", "-A");
     git(tmpDir, "commit", "-q", "-m", "trellis");
 
@@ -87,7 +92,9 @@ describe.skipIf(!canRun)("uninstall uncommitted-data guard", () => {
     fs.writeFileSync(specFile, "my custom spec");
 
     const dirty = collectUncommittedTrellisData(tmpDir);
-    expect(dirty.some((p) => p.includes("spec/my-rules.md"))).toBe(true);
+    expect(
+      dirty.some((p) => p.replace(/\\/g, "/").includes("spec/my-rules.md")),
+    ).toBe(true);
   });
 
   it("reports nothing once the .trellis tree is committed", () => {

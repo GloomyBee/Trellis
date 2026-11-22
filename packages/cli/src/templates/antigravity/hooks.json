@@ -1,0 +1,38 @@
+{
+  "trellis-bridge": {
+    "enabled": true,
+    "SessionStart": [
+      {
+        "type": "command",
+        "command": "{{PYTHON_CMD}} -X utf8 -W ignore hooks/trellis_agy_hook.py session-start",
+        "timeout": 8
+      }
+    ],
+    "PreInvocation": [
+      {
+        "type": "command",
+        "command": "{{PYTHON_CMD}} -X utf8 -W ignore hooks/trellis_agy_hook.py pre-invocation",
+        "timeout": 3
+      }
+    ],
+    "PreToolUse": [
+      {
+        "matcher": "run_command",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "{{PYTHON_CMD}} -X utf8 -W ignore hooks/trellis_agy_hook.py pre-tool-use",
+            "timeout": 3
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "type": "command",
+        "command": "{{PYTHON_CMD}} -X utf8 -W ignore hooks/trellis_agy_hook.py stop",
+        "timeout": 3
+      }
+    ]
+  }
+}

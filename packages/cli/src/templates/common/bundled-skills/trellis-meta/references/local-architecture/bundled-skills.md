@@ -46,7 +46,7 @@ All 21 platforms receive the full bundled-skill set:
 | Kimi | `.agents/skills/<skill>/` |
 | Kilo | `.kilocode/skills/<skill>/` |
 | Kiro | `.kiro/skills/<skill>/` |
-| Antigravity | `.agent/skills/<skill>/` |
+| Antigravity | `.agents/skills/<skill>/` |
 | Devin | `.devin/skills/<skill>/` |
 | Qoder | `.qoder/skills/<skill>/` |
 | Codebuddy | `.codebuddy/skills/<skill>/` |

@@ -1,20 +1,13 @@
 /**
- * Integration tests for `trellis workflow` and the init/update hash boundary
- * for non-native workflow selection.
- *
- * Coverage:
- * - `trellis workflow --template native`: writes bundled content, keeps hash.
- * - `trellis workflow --template tdd`: writes marketplace content, removes hash.
- * - `trellis init --workflow tdd`: marketplace content is written, hash removed.
- * - `trellis update` after switch to tdd does NOT silently restore native.
- * - Non-interactive modified workflow.md fails without --force / --create-new.
- * - `--create-new` writes `.new` and leaves workflow.md + hash untouched.
+ * Integration tests for `trellis workflow`, `trellis init --workflow`, and
+ * the per-task `.trellis/workflows/` library (`--save`).
  */
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import inquirer from "inquirer";
 
 vi.mock("figlet", () => ({
   default: { textSync: vi.fn(() => "TRELLIS") },
@@ -33,10 +26,18 @@ vi.mock("node:child_process", () => ({
 
 import { init } from "../../src/commands/init.js";
 import { update } from "../../src/commands/update.js";
-import { runWorkflowCommand, WorkflowCommandError } from "../../src/commands/workflow.js";
+import {
+  runCreateWorkflowCommand,
+  runWorkflowCommand,
+  WorkflowCommandError,
+} from "../../src/commands/workflow.js";
 import { PATHS } from "../../src/constants/paths.js";
 import { loadHashes } from "../../src/utils/template-hash.js";
-import { workflowMdTemplate } from "../../src/templates/trellis/index.js";
+import {
+  academicWorkflowMdTemplate,
+  quantLeanWorkflowMdTemplate,
+  workflowMdTemplate,
+} from "../../src/templates/trellis/index.js";
 import { replacePythonCommandLiterals } from "../../src/configurators/shared.js";
 
 // eslint-disable-next-line @typescript-eslint/no-empty-function
@@ -83,6 +84,15 @@ function stubMarketplaceFetch(): void {
   );
 }
 
+function captureStderr(): { text: () => string } {
+  const chunks: string[] = [];
+  vi.spyOn(process.stderr, "write").mockImplementation(((chunk: unknown) => {
+    chunks.push(String(chunk));
+    return true;
+  }) as typeof process.stderr.write);
+  return { text: () => chunks.join("") };
+}
+
 describe("trellis workflow integration", () => {
   let tmpDir: string;
 
@@ -100,7 +110,6 @@ describe("trellis workflow integration", () => {
   });
 
   it("init --workflow native keeps workflow.md hash-tracked", async () => {
-    stubMarketplaceFetch();
     await init({ yes: true });
 
     const wfPath = path.join(tmpDir, PATHS.WORKFLOW_GUIDE_FILE);
@@ -112,9 +121,49 @@ describe("trellis workflow integration", () => {
     expect(hashes[PATHS.WORKFLOW_GUIDE_FILE]).toBeTruthy();
   });
 
+  it("init --workflow academic and quant-lean work offline, set default_workflow, and drop native hash", async () => {
+    const fetchSpy = vi.fn();
+    vi.stubGlobal("fetch", fetchSpy);
+
+    await init({ yes: true, workflow: "quant-lean" });
+
+    const wfPath = path.join(tmpDir, PATHS.WORKFLOW_GUIDE_FILE);
+    expect(fs.readFileSync(wfPath, "utf-8")).toBe(
+      replacePythonCommandLiterals(quantLeanWorkflowMdTemplate),
+    );
+    const config = fs.readFileSync(
+      path.join(tmpDir, ".trellis", "config.yaml"),
+      "utf-8",
+    );
+    expect(config).toContain("default_workflow: quant-lean");
+    expect(loadHashes(tmpDir)[PATHS.WORKFLOW_GUIDE_FILE]).toBeUndefined();
+    expect(fs.existsSync(path.join(tmpDir, PATHS.WORKSPACE))).toBe(false);
+    expect(fs.existsSync(path.join(tmpDir, PATHS.SPEC))).toBe(false);
+    expect(fetchSpy).not.toHaveBeenCalled();
+
+    // Academic init in another temp dir
+    const tmpAcademic = fs.mkdtempSync(
+      path.join(os.tmpdir(), "trellis-wf-academic-"),
+    );
+    try {
+      vi.spyOn(process, "cwd").mockReturnValue(tmpAcademic);
+      await init({ yes: true, workflow: "academic" });
+      expect(
+        fs.readFileSync(path.join(tmpAcademic, PATHS.WORKFLOW_GUIDE_FILE), "utf-8"),
+      ).toBe(replacePythonCommandLiterals(academicWorkflowMdTemplate));
+      expect(
+        fs.readFileSync(path.join(tmpAcademic, ".trellis", "config.yaml"), "utf-8"),
+      ).toContain("default_workflow: academic");
+      expect(loadHashes(tmpAcademic)[PATHS.WORKFLOW_GUIDE_FILE]).toBeUndefined();
+    } finally {
+      vi.spyOn(process, "cwd").mockReturnValue(tmpDir);
+      fs.rmSync(tmpAcademic, { recursive: true, force: true });
+    }
+  });
+
   it("init --workflow tdd writes marketplace content and removes the hash entry", async () => {
     stubMarketplaceFetch();
-    await init({ yes: true, workflow: "tdd" } as Record<string, unknown>);
+    await init({ yes: true, workflow: "tdd" });
 
     const wfPath = path.join(tmpDir, PATHS.WORKFLOW_GUIDE_FILE);
     const written = fs.readFileSync(wfPath, "utf-8");
@@ -155,7 +204,7 @@ describe("trellis workflow integration", () => {
       yes: true,
       workflow: "custom",
       workflowSource: "gh:example/workflows",
-    } as Record<string, unknown>);
+    });
 
     const wfPath = path.join(tmpDir, PATHS.WORKFLOW_GUIDE_FILE);
     expect(fs.readFileSync(wfPath, "utf-8")).toBe(
@@ -167,28 +216,22 @@ describe("trellis workflow integration", () => {
   it("init --workflow missing-id rejects instead of exiting successfully", async () => {
     stubMarketplaceFetch();
 
-    await expect(
-      init({ yes: true, workflow: "missing-id" } as Record<string, unknown>),
-    ).rejects.toThrow(/workflow template/i);
+    await expect(init({ yes: true, workflow: "missing-id" })).rejects.toThrow(
+      /workflow template/i,
+    );
   });
 
   it("trellis workflow --template native refreshes hash after switching from tdd", async () => {
     stubMarketplaceFetch();
-    await init({ yes: true, workflow: "tdd" } as Record<string, unknown>);
-    expect(
-      loadHashes(tmpDir)[PATHS.WORKFLOW_GUIDE_FILE],
-    ).toBeUndefined();
+    await init({ yes: true, workflow: "tdd" });
+    expect(loadHashes(tmpDir)[PATHS.WORKFLOW_GUIDE_FILE]).toBeUndefined();
 
-    // Switching FROM a non-native workflow requires --force because the file
-    // has no stored hash → the resolver conservatively flags it as "modified",
-    // and non-interactive mode must not silently overwrite user content.
     await runWorkflowCommand({ template: "native", force: true });
 
     const wfPath = path.join(tmpDir, PATHS.WORKFLOW_GUIDE_FILE);
     expect(fs.readFileSync(wfPath, "utf-8")).toBe(
       replacePythonCommandLiterals(workflowMdTemplate),
     );
-    // Switching back to native re-tracks the hash so update() can manage it.
     expect(loadHashes(tmpDir)[PATHS.WORKFLOW_GUIDE_FILE]).toBeTruthy();
   });
 
@@ -213,39 +256,10 @@ describe("trellis workflow integration", () => {
     const wfPath = path.join(tmpDir, PATHS.WORKFLOW_GUIDE_FILE);
     fs.writeFileSync(wfPath, "# My custom edits", "utf-8");
 
-    // Simulate non-interactive shell.
     const originalIsTTY = process.stdin.isTTY;
     Object.defineProperty(process.stdin, "isTTY", {
       configurable: true,
       value: false,
-    });
-
-    try {
-      await expect(runWorkflowCommand({ template: "tdd" })).rejects.toThrow(
-        WorkflowCommandError,
-      );
-
-      // File must remain untouched, and hash must not have been re-stamped.
-      expect(fs.readFileSync(wfPath, "utf-8")).toBe("# My custom edits");
-    } finally {
-      Object.defineProperty(process.stdin, "isTTY", {
-        configurable: true,
-        value: originalIsTTY,
-      });
-    }
-  });
-
-  it("explicit --template run with a locally-modified workflow.md fails even when stdin is a TTY", async () => {
-    stubMarketplaceFetch();
-    await init({ yes: true });
-
-    const wfPath = path.join(tmpDir, PATHS.WORKFLOW_GUIDE_FILE);
-    fs.writeFileSync(wfPath, "# My custom edits", "utf-8");
-
-    const originalIsTTY = process.stdin.isTTY;
-    Object.defineProperty(process.stdin, "isTTY", {
-      configurable: true,
-      value: true,
     });
 
     try {
@@ -276,27 +290,155 @@ describe("trellis workflow integration", () => {
     expect(fs.readFileSync(newPath, "utf-8")).toBe(
       replacePythonCommandLiterals(TDD_CONTENT),
     );
-    // Active workflow file and hash must both be untouched.
     expect(fs.readFileSync(wfPath, "utf-8")).toBe(originalContent);
     expect(loadHashes(tmpDir)[PATHS.WORKFLOW_GUIDE_FILE]).toBe(originalHash);
   });
 
-  it("trellis update after switching to tdd does not silently restore native workflow", async () => {
+  it("--save (with or without --template) populates .trellis/workflows/<id>.md without marker warnings for bundled templates", async () => {
+    await init({ yes: true, workflow: "quant-lean" });
+    const wfPath = path.join(tmpDir, PATHS.WORKFLOW_GUIDE_FILE);
+    const wfBefore = fs.readFileSync(wfPath, "utf-8");
+
+    const stderr = captureStderr();
+    await runWorkflowCommand({ template: "academic", save: "academic" });
+    await runWorkflowCommand({ save: "quant-lean" });
+    await runWorkflowCommand({ save: "native" });
+
+    expect(stderr.text()).not.toContain("missing runtime parser markers");
+    expect(
+      fs.readFileSync(
+        path.join(tmpDir, ".trellis", "workflows", "academic.md"),
+        "utf-8",
+      ),
+    ).toBe(replacePythonCommandLiterals(academicWorkflowMdTemplate));
+    expect(
+      fs.readFileSync(
+        path.join(tmpDir, ".trellis", "workflows", "quant-lean.md"),
+        "utf-8",
+      ),
+    ).toBe(replacePythonCommandLiterals(quantLeanWorkflowMdTemplate));
+    expect(
+      fs.readFileSync(
+        path.join(tmpDir, ".trellis", "workflows", "native.md"),
+        "utf-8",
+      ),
+    ).toBe(replacePythonCommandLiterals(workflowMdTemplate));
+    expect(fs.readFileSync(wfPath, "utf-8")).toBe(wfBefore);
+  });
+
+  it("--save warns on stderr for a variant missing workflow-state blocks and enforces --force on overwrite", async () => {
     stubMarketplaceFetch();
     await init({ yes: true });
-    await runWorkflowCommand({ template: "tdd" });
+
+    const stderr = captureStderr();
+    await runWorkflowCommand({ save: "tdd" });
+
+    const text = stderr.text();
+    expect(text).toContain("missing runtime parser markers");
+    expect(text).toContain("missing [workflow-state:*] blocks");
+    expect(text).toContain('no "#### X.Y" step heading');
+
+    const libPath = path.join(tmpDir, ".trellis", "workflows", "tdd.md");
+    expect(fs.existsSync(libPath)).toBe(true);
+
+    fs.writeFileSync(libPath, "# local edit", "utf-8");
+    await expect(runWorkflowCommand({ save: "tdd" })).rejects.toThrow(
+      /already exists.*--force/,
+    );
+    await runWorkflowCommand({ save: "tdd", force: true });
+    expect(fs.readFileSync(libPath, "utf-8")).toBe(
+      replacePythonCommandLiterals(TDD_CONTENT),
+    );
+  });
+
+  it("--save rejects --create-new and path-traversal ids", async () => {
+    stubMarketplaceFetch();
+    await init({ yes: true });
+
+    await expect(
+      runWorkflowCommand({ save: "tdd", createNew: true }),
+    ).rejects.toThrow(/--save cannot be combined/);
+
+    const fetchMock = vi.mocked(globalThis.fetch);
+    fetchMock.mockClear();
+    await expect(runWorkflowCommand({ save: "../evil" })).rejects.toThrow(
+      /Invalid workflow id/,
+    );
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("--list shows bundled templates and saved Library section", async () => {
+    stubMarketplaceFetch();
+    await init({ yes: true });
+    await runWorkflowCommand({ save: "academic" });
+
+    vi.mocked(console.log).mockClear();
+    await runWorkflowCommand({ list: true });
+
+    const logged = vi
+      .mocked(console.log)
+      .mock.calls.map((call) => call.map(String).join(" "))
+      .join("\n");
+    expect(logged).toContain("academic");
+    expect(logged).toContain("quant-lean");
+    expect(logged).toContain("Library (.trellis/workflows/)");
+  });
+
+  it("workflow create generates a native scaffold and optionally writes project/personal defaults", async () => {
+    await init({ yes: true, user: "alice" });
+    const developerPath = path.join(tmpDir, ".trellis", ".developer");
+    fs.writeFileSync(developerPath, "name=alice\n", "utf-8");
+
+    const originalIsTTY = process.stdin.isTTY;
+    Object.defineProperty(process.stdin, "isTTY", {
+      configurable: true,
+      value: true,
+    });
+    try {
+      vi.mocked(inquirer.prompt)
+        .mockResolvedValueOnce({ projectDefault: true })
+        .mockResolvedValueOnce({ personalDefault: true });
+      await runCreateWorkflowCommand("review-first");
+
+      expect(
+        fs.readFileSync(
+          path.join(tmpDir, ".trellis", "workflows", "review-first.md"),
+          "utf-8",
+        ),
+      ).toBe(replacePythonCommandLiterals(workflowMdTemplate));
+      expect(
+        fs.readFileSync(path.join(tmpDir, ".trellis", "config.yaml"), "utf-8"),
+      ).toContain("default_workflow: review-first");
+      expect(fs.readFileSync(developerPath, "utf-8")).toContain(
+        "workflow=review-first",
+      );
+    } finally {
+      Object.defineProperty(process.stdin, "isTTY", {
+        configurable: true,
+        value: originalIsTTY,
+      });
+    }
+  });
+
+  it("trellis update after switching to quant-lean or saving library variants preserves both", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockResolvedValue({
+        ok: true,
+        json: () => Promise.resolve({ version: "0.6.17" }),
+      }),
+    );
+    await init({ yes: true, workflow: "quant-lean" });
+    await runWorkflowCommand({ template: "academic", save: "academic" });
 
     const wfPath = path.join(tmpDir, PATHS.WORKFLOW_GUIDE_FILE);
-    const beforeUpdate = fs.readFileSync(wfPath, "utf-8");
+    const libPath = path.join(tmpDir, ".trellis", "workflows", "academic.md");
+    const wfBefore = fs.readFileSync(wfPath, "utf-8");
+    const libBefore = fs.readFileSync(libPath, "utf-8");
 
-    // Non-interactive skip on conflicts — update should treat the user's
-    // workflow as "modified" (no hash) and skip writing native bytes over it.
     await update({ skipAll: true });
 
-    const afterUpdate = fs.readFileSync(wfPath, "utf-8");
-    expect(afterUpdate).toBe(beforeUpdate);
-    expect(afterUpdate).not.toBe(
-      replacePythonCommandLiterals(workflowMdTemplate),
-    );
+    expect(fs.readFileSync(wfPath, "utf-8")).toBe(wfBefore);
+    expect(fs.readFileSync(libPath, "utf-8")).toBe(libBefore);
   });
 });

@@ -218,6 +218,97 @@ export function piSessionRoots(cwd?: string): string[] {
   return out;
 }
 
+/** Antigravity app directory names under `<home>/.gemini/`. */
+export const ANTIGRAVITY_APP_DIRS = [
+  "antigravity",
+  "antigravity-cli",
+  "antigravity-ide",
+] as const;
+
+/** Discovered Antigravity session transcript pair on disk. */
+export interface AntigravityTranscriptLocation {
+  conversationId: string;
+  transcriptPath: string;
+  fullTranscriptPath: string;
+  mtimeMs: number;
+}
+
+/** Resolve `<home>/.gemini/{antigravity,antigravity-cli,antigravity-ide}/brain`.
+ * Accepts an explicit `homeDir` override for isolated unit tests while
+ * defaulting to `os.homedir()` (`%USERPROFILE%` on Windows, `~` on Unix). */
+export function antigravityBrainDirs(homeDir?: string): string[] {
+  const base = homeDir ?? os.homedir();
+  return ANTIGRAVITY_APP_DIRS.map((app) =>
+    path.join(base, ".gemini", app, "brain"),
+  );
+}
+
+/** Optional `SessionStart`-maintained `{conversationId, cwd}` index file:
+ * `<home>/.trellis/mem/antigravity-index.jsonl`. */
+export function antigravityIndexFile(homeDir?: string): string {
+  const base = homeDir ?? os.homedir();
+  return path.join(base, ".trellis", "mem", "antigravity-index.jsonl");
+}
+
+/**
+ * Scan `<home>/.gemini/{antigravity,antigravity-cli,antigravity-ide}/brain/<conversation-id>/.system_generated/logs/transcript.jsonl`.
+ *
+ * Probes the fixed relative log path under each `<conversation-id>` directory
+ * rather than walking `steps/` / `scratch/` / `subagents/` trees recursively.
+ */
+export function discoverAntigravityTranscripts(
+  homeDir?: string,
+): AntigravityTranscriptLocation[] {
+  const seenPaths = new Set<string>();
+  const byId = new Map<string, AntigravityTranscriptLocation>();
+
+  for (const brainDir of antigravityBrainDirs(homeDir)) {
+    let entries: fs.Dirent[];
+    try {
+      entries = fs.readdirSync(brainDir, { withFileTypes: true });
+    } catch {
+      continue;
+    }
+    for (const entry of entries) {
+      if (!entry.isDirectory()) continue;
+      const conversationId = entry.name;
+      const logsDir = path.join(
+        brainDir,
+        conversationId,
+        ".system_generated",
+        "logs",
+      );
+      const transcriptPath = path.join(logsDir, "transcript.jsonl");
+      const resolved = path.resolve(transcriptPath);
+      const seenKey =
+        process.platform === "win32" ? resolved.toLowerCase() : resolved;
+      if (seenPaths.has(seenKey)) continue;
+
+      let stat: fs.Stats;
+      try {
+        stat = fs.statSync(transcriptPath);
+      } catch {
+        continue;
+      }
+      if (!stat.isFile()) continue;
+      seenPaths.add(seenKey);
+
+      const loc: AntigravityTranscriptLocation = {
+        conversationId,
+        transcriptPath,
+        fullTranscriptPath: path.join(logsDir, "transcript_full.jsonl"),
+        mtimeMs: stat.mtimeMs,
+      };
+      const prev = byId.get(conversationId);
+      if (!prev || loc.mtimeMs > prev.mtimeMs) {
+        byId.set(conversationId, loc);
+      }
+    }
+  }
+
+  return [...byId.values()];
+}
+
 /** Lazy stack-based recursive file walk — yields every file path under
  * `root`. Missing roots and unreadable directories are skipped silently. */
 export function* walkDir(root: string): Generator<string> {

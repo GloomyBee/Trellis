@@ -17,6 +17,7 @@ import {
   COPILOT_INSTRUCTIONS_PATH,
 } from "../templates/copilot/index.js";
 import {
+  scrubAntigravityHooksJson,
   scrubCodexConfigToml,
   scrubHooksJson,
   scrubManagedMarkdownBlock,
@@ -189,6 +190,11 @@ export function buildStructuredFileSpecs(): Map<string, StructuredFileSpec> {
           scrubHooksJson(content, deletedPaths, "flat"),
       }),
     ),
+    {
+      posixPath: ".agents/hooks.json",
+      reason: "Remove trellis-bridge hook group; preserve user hook groups",
+      scrub: (content) => scrubAntigravityHooksJson(content),
+    },
     {
       posixPath: ".opencode/package.json",
       reason: "Remove @opencode-ai/plugin dep; preserve other deps",

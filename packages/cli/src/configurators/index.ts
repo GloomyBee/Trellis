@@ -146,6 +146,10 @@ export function getConfiguredPlatforms(cwd: string): Set<AITool> {
       (relativePath) =>
         (relativePath === configDir ||
           relativePath.startsWith(`${configDir}/`)) &&
+        // `.agents/skills/` is shared across Codex, Gemini CLI, Pi, Kimi, dsh,
+        // and Antigravity; require an Antigravity-owned file (e.g. hooks.json)
+        // when configDir is `.agents` so shared skills alone do not misidentify.
+        !(configDir === ".agents" && relativePath.startsWith(".agents/skills/")) &&
         hashes[relativePath] !== undefined,
     );
     if (hasTrackedTemplate) {

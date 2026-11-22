@@ -29,6 +29,8 @@ from .packages_context import (
     get_work_context,
     get_work_context_text,
 )
+from .paths import get_repo_root
+from .spec_match import match_specs_for_file
 from .trellis_config import read_trellis_config
 from .workflow_phase import (
     filter_platform,
@@ -59,9 +61,9 @@ def main() -> None:
     parser.add_argument(
         "--mode",
         "-m",
-        choices=["default", "record", "packages", "phase", "work"],
+        choices=["default", "record", "packages", "phase", "work", "spec"],
         default="default",
-        help="Output mode: default, record, packages, phase, or work (scoped work context)",
+        help="Output mode: default, record, packages, phase, work (scoped work context), or spec (specs governing a file)",
     )
     parser.add_argument(
         "--step",
@@ -70,6 +72,10 @@ def main() -> None:
     parser.add_argument(
         "--platform",
         help="Platform name for --mode phase, e.g. cursor, claude-code. Filters platform-tagged blocks.",
+    )
+    parser.add_argument(
+        "--file",
+        help="File path (absolute or repo-relative) for --mode spec. Lists spec files whose frontmatter paths match it.",
     )
     parser.add_argument(
         "--work-type", action="append", default=None,
@@ -117,6 +123,34 @@ def main() -> None:
             )
             content = filter_platform(content, effective)
         print(content, end="")
+    elif args.mode == "spec":
+        if not args.file:
+            parser.error("--file is required with --mode spec")
+        matches = match_specs_for_file(get_repo_root(), args.file)
+        if args.json:
+            print(
+                json.dumps(
+                    {
+                        "file": args.file,
+                        "matches": [
+                            {
+                                "path": match.rel_path,
+                                "description": match.description,
+                            }
+                            for match in matches
+                        ],
+                    },
+                    indent=2,
+                    ensure_ascii=False,
+                )
+            )
+        elif matches:
+            for match in matches:
+                print(
+                    f"{match.rel_path} — {match.description or '(no description)'}"
+                )
+        else:
+            print(f"No spec files declare paths matching {args.file}.")
     else:
         if args.json:
             output_json()
