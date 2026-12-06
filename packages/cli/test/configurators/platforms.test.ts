@@ -656,17 +656,27 @@ describe("configurePlatform", () => {
     expect(fs.existsSync(path.join(tmpDir, ".agent", "workflows"))).toBe(false);
   });
 
-  it("configurePlatform('antigravity') writes byte-identical shared skills to Gemini CLI and Pi", async () => {
+  it("configurePlatform('antigravity') writes byte-identical shared skills to Codex, Gemini CLI, and Pi", async () => {
     await configurePlatform("antigravity", tmpDir);
 
     const agyTemplates = collectPlatformTemplates("antigravity");
+    const codexTemplates = collectPlatformTemplates("codex");
     const geminiTemplates = collectPlatformTemplates("gemini");
+    const piTemplates = collectPlatformTemplates("pi");
     expect(agyTemplates).toBeInstanceOf(Map);
+    expect(codexTemplates).toBeInstanceOf(Map);
     expect(geminiTemplates).toBeInstanceOf(Map);
+    expect(piTemplates).toBeInstanceOf(Map);
 
     for (const [relPath, content] of agyTemplates ?? []) {
       if (relPath.startsWith(".agents/skills/")) {
-        expect(geminiTemplates?.get(relPath), relPath).toBe(content);
+        expect(codexTemplates?.get(relPath), relPath).toBe(content);
+        if (geminiTemplates?.has(relPath)) {
+          expect(geminiTemplates.get(relPath), relPath).toBe(content);
+        }
+        if (piTemplates?.has(relPath)) {
+          expect(piTemplates.get(relPath), relPath).toBe(content);
+        }
       }
     }
   });

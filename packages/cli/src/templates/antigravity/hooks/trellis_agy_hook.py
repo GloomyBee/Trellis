@@ -49,6 +49,8 @@ DIR_SHELL_TICKETS = "shell-tickets"
 DIR_AGY_HOOK_STATE = "agy-hook-state"
 SHELL_TICKET_TTL_SECONDS = 30
 DEFAULT_SKIP_KEYWORD = "no-trellis"
+DEFAULT_PRETOOL_MODE = "strict"
+_VALID_PRETOOL_MODES = frozenset({"strict", "light", "ticket-only"})
 TASK_SESSION_SUBCOMMANDS = {"create", "start", "current", "finish"}
 WORKFLOW_ID_RE = re.compile(r"^[A-Za-z0-9_-]+$")
 
@@ -203,6 +205,16 @@ def _is_hooks_disabled() -> bool:
     )
 
 
+def _is_trellis_project_dir(trellis_dir: Path) -> bool:
+    """Distinguish a project `.trellis/` root from global `~/.trellis/` (`mem/`, `.runtime/`)."""
+    if not trellis_dir.is_dir():
+        return False
+    return any(
+        (trellis_dir / marker).exists()
+        for marker in ("workflow.md", "config.yaml", "scripts", "workflows", "tasks", "spec", "workspace")
+    )
+
+
 def _find_trellis_root_from(start: Path) -> Path | None:
     try:
         cur = start.resolve()
@@ -211,7 +223,7 @@ def _find_trellis_root_from(start: Path) -> Path | None:
     if cur.is_file():
         cur = cur.parent
     while True:
-        if (cur / DIR_WORKFLOW).is_dir():
+        if _is_trellis_project_dir(cur / DIR_WORKFLOW):
             return cur
         if cur == cur.parent:
             return None
@@ -350,15 +362,16 @@ def _resolve_task_dir_safe(repo_root: Path, task_ref: str) -> Path | None:
         return None
 
 
-def _read_simple_config_values(repo_root: Path) -> tuple[str, str | None]:
-    """Fast pure-file scan of `.trellis/config.yaml` for skip_keyword & default_workflow."""
+def _read_simple_config_values(repo_root: Path) -> tuple[str, str | None, str]:
+    """Fast pure-file scan of `.trellis/config.yaml` for hook settings."""
     config_path = repo_root / DIR_WORKFLOW / "config.yaml"
     skip_keyword = DEFAULT_SKIP_KEYWORD
     default_workflow: str | None = None
+    pretool_mode = DEFAULT_PRETOOL_MODE
     try:
         lines = config_path.read_text(encoding="utf-8").splitlines()
     except OSError:
-        return skip_keyword, default_workflow
+        return skip_keyword, default_workflow, pretool_mode
 
     in_prompt_injection = False
     for raw_line in lines:
@@ -373,13 +386,16 @@ def _read_simple_config_values(repo_root: Path) -> tuple[str, str | None]:
                 val = line.split(":", 1)[1].strip().strip("\"'")
                 if val:
                     default_workflow = val
+            elif line.startswith("antigravity_pretool_mode:"):
+                val = line.split(":", 1)[1].strip().strip("\"'").lower()
+                pretool_mode = val if val in _VALID_PRETOOL_MODES else DEFAULT_PRETOOL_MODE
         elif in_prompt_injection and line.startswith("skip_keyword:"):
             raw_val = line.split(":", 1)[1].strip()
             if raw_val in ('""', "''"):
                 skip_keyword = ""
             else:
                 skip_keyword = raw_val.strip("\"'")
-    return skip_keyword, default_workflow
+    return skip_keyword, default_workflow, pretool_mode
 
 
 def _read_developer_workflow_id(repo_root: Path) -> str | None:
@@ -700,7 +716,7 @@ def _handle_session_start(repo_root: Path, payload: dict[str, Any]) -> dict[str,
     _ensure_scripts_on_syspath(repo_root)
 
     context_key = _resolve_context_key_pure(payload)
-    _, default_wf_cfg = _read_simple_config_values(repo_root)
+    _, default_wf_cfg, _ = _read_simple_config_values(repo_root)
     task_id, workflow_id, status, workflow_path, task_dir = _inspect_session_state_pure(
         repo_root, context_key, default_wf_cfg
     )
@@ -804,6 +820,7 @@ def _handle_session_start(repo_root: Path, payload: dict[str, Any]) -> dict[str,
             "task_id": task_id,
             "workflow_id": workflow_id,
             "status": status,
+            "injected_specs": [],
             "updated_at": _utc_now(),
         },
     )
@@ -820,37 +837,51 @@ def _handle_session_start(repo_root: Path, payload: dict[str, Any]) -> dict[str,
     }
 
 
-def _collect_prompt_spec_hints(repo_root: Path, prompt: str) -> str:
+def _collect_prompt_spec_hints(
+    repo_root: Path,
+    prompt: str,
+    already_injected: set[str] | None = None,
+) -> tuple[str, list[str]]:
     """Optionally resolve lightweight path-matched spec pointers via `spec_match.py`."""
-    if not prompt or "/" not in prompt and "\\" not in prompt:
-        return ""
+    if not prompt or ("/" not in prompt and "\\" not in prompt):
+        return "", []
     candidates = re.findall(r"[A-Za-z0-9_./\\-]+\.[A-Za-z0-9]{1,8}", prompt)
     if not candidates:
-        return ""
+        return "", []
     try:
         _ensure_scripts_on_syspath(repo_root)
         from common.spec_match import match_specs_for_file  # type: ignore[import-not-found]
     except Exception:
-        return ""
+        return "", []
 
     matched_specs: list[str] = []
-    seen: set[str] = set()
+    matched_paths: list[str] = []
+    seen: set[str] = set(already_injected or ())
     for raw_path in candidates[:8]:
         cleaned = raw_path.strip(".,:;()[]\"'")
-        if not cleaned or cleaned.startswith(".trellis/"):
+        norm_cleaned = cleaned.replace("\\", "/")
+        while norm_cleaned.startswith("./"):
+            norm_cleaned = norm_cleaned[2:]
+        if not norm_cleaned or norm_cleaned.startswith(".trellis/"):
             continue
         for match in match_specs_for_file(repo_root, cleaned):
             if match.rel_path not in seen:
                 seen.add(match.rel_path)
+                matched_paths.append(match.rel_path)
                 desc = f" — {match.description}" if match.description else ""
                 matched_specs.append(f"- {match.rel_path}{desc}")
     if not matched_specs:
-        return ""
-    return "<spec-hints>\nPath-matched specs (read before editing):\n" + "\n".join(matched_specs) + "\n</spec-hints>"
+        return "", []
+    return (
+        "<spec-hints>\nPath-matched specs (read before editing):\n"
+        + "\n".join(matched_specs)
+        + "\n</spec-hints>",
+        matched_paths,
+    )
 
 
 def _handle_pre_invocation(repo_root: Path, payload: dict[str, Any]) -> dict[str, Any]:
-    skip_keyword, default_wf_cfg = _read_simple_config_values(repo_root)
+    skip_keyword, default_wf_cfg, _ = _read_simple_config_values(repo_root)
     prompt = _string_value(payload.get("lastUserInput")) or _string_value(payload.get("prompt")) or ""
     if _prompt_has_skip_keyword(prompt, skip_keyword):
         return {}
@@ -863,9 +894,43 @@ def _handle_pre_invocation(repo_root: Path, payload: dict[str, Any]) -> dict[str
 
     state_file = _hook_state_path(repo_root, context_key)
     prev_state = _read_json_dict(state_file)
-    if prev_state is not None and prev_state.get("last_fingerprint") == fingerprint:
+    fingerprint_changed = (
+        prev_state is None or prev_state.get("last_fingerprint") != fingerprint
+    )
+
+    raw_prev_specs = prev_state.get("injected_specs") if isinstance(prev_state, dict) else None
+    injected_specs: list[str] = (
+        [s for s in raw_prev_specs if isinstance(s, str)]
+        if isinstance(raw_prev_specs, list)
+        else []
+    )
+
+    parts: list[str] = []
+    if fingerprint_changed:
+        parts.append(_build_breadcrumb_block(task_id, workflow_id, status, workflow_path))
+        if task_dir is not None:
+            try:
+                _ensure_scripts_on_syspath(repo_root)
+                from common.packages_context import get_work_context_text  # type: ignore[import-not-found]
+
+                rel_task = _rel_posix(repo_root, task_dir)
+                work_text = get_work_context_text(repo_root, task_dir=rel_task, summary=True)
+                if work_text:
+                    parts.append(f"<work-context>\n{work_text}\n</work-context>")
+            except Exception:
+                # Optional work-context summary; breadcrumb alone is sufficient.
+                pass
+
+    spec_hints, new_specs = _collect_prompt_spec_hints(
+        repo_root, prompt, already_injected=set(injected_specs)
+    )
+    if spec_hints:
+        parts.append(spec_hints)
+
+    if not fingerprint_changed and not new_specs:
         return {}
 
+    updated_specs = injected_specs + [s for s in new_specs if s not in injected_specs]
     _write_json_atomic(
         state_file,
         {
@@ -873,28 +938,10 @@ def _handle_pre_invocation(repo_root: Path, payload: dict[str, Any]) -> dict[str
             "task_id": task_id,
             "workflow_id": workflow_id,
             "status": status,
+            "injected_specs": updated_specs,
             "updated_at": _utc_now(),
         },
     )
-
-    parts = [_build_breadcrumb_block(task_id, workflow_id, status, workflow_path)]
-
-    if task_dir is not None:
-        try:
-            _ensure_scripts_on_syspath(repo_root)
-            from common.packages_context import get_work_context_text  # type: ignore[import-not-found]
-
-            rel_task = _rel_posix(repo_root, task_dir)
-            work_text = get_work_context_text(repo_root, task_dir=rel_task, summary=True)
-            if work_text:
-                parts.append(f"<work-context>\n{work_text}\n</work-context>")
-        except Exception:
-            # Optional work-context summary; breadcrumb alone is sufficient.
-            pass
-
-    spec_hints = _collect_prompt_spec_hints(repo_root, prompt)
-    if spec_hints:
-        parts.append(spec_hints)
 
     return {
         "injectSteps": [
@@ -1133,27 +1180,31 @@ def _handle_pre_tool_use(repo_root: Path, payload: dict[str, Any]) -> dict[str, 
     if not cmd:
         return {"decision": "ask"}
 
+    _, _, pretool_mode = _read_simple_config_values(repo_root)
+
     # Tier 1: Hard deny destructive worktree, force-push, and DB wipe commands.
-    for pattern in _DENY_PATTERNS:
-        if pattern.search(cmd):
-            return {
-                "decision": "deny",
-                "reason": "Blocked by Trellis safety gate: destructive worktree, force-push, or database wipe operation is forbidden.",
-            }
+    if pretool_mode in ("strict", "light"):
+        for pattern in _DENY_PATTERNS:
+            if pattern.search(cmd):
+                return {
+                    "decision": "deny",
+                    "reason": "Blocked by Trellis safety gate: destructive worktree, force-push, or database wipe operation is forbidden.",
+                }
 
     # Tier 2: Force user confirmation for Git write/history operations & committing archives.
-    for pattern in _FORCE_ASK_PATTERNS:
-        if pattern.search(cmd):
-            return {
-                "decision": "force_ask",
-                "reason": "Trellis safety gate: Git write/history operations require explicit user authorization.",
-            }
-    for segment in _split_command_segments(cmd):
-        if _segment_touches_committing_trellis_script(segment):
-            return {
-                "decision": "force_ask",
-                "reason": "Trellis safety gate: archiving or recording a session with auto-commit requires explicit user authorization (or pass --no-commit).",
-            }
+    if pretool_mode == "strict":
+        for pattern in _FORCE_ASK_PATTERNS:
+            if pattern.search(cmd):
+                return {
+                    "decision": "force_ask",
+                    "reason": "Trellis safety gate: Git write/history operations require explicit user authorization.",
+                }
+        for segment in _split_command_segments(cmd):
+            if _segment_touches_committing_trellis_script(segment):
+                return {
+                    "decision": "force_ask",
+                    "reason": "Trellis safety gate: archiving or recording a session with auto-commit requires explicit user authorization (or pass --no-commit).",
+                }
 
     # Tier 3: Allow pure single-command read-only Git or local Trellis helper scripts.
     if not _has_unquoted_shell_operators(cmd):

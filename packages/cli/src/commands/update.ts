@@ -45,6 +45,11 @@ import {
   gitignoreTemplate,
   workflowMdTemplate,
 } from "../templates/trellis/index.js";
+import {
+  getBundledSkillTemplates,
+  getCommandTemplates,
+  getSkillTemplates,
+} from "../templates/common/index.js";
 import { agentsMdContent } from "../templates/markdown/index.js";
 import {
   COPILOT_INSTRUCTIONS_BLOCK_END,
@@ -700,6 +705,441 @@ function needsCodexUpgrade(cwd: string): boolean {
   }
 
   return true;
+}
+
+const LEGACY_ANTIGRAVITY_WORKFLOW_FILES = [
+  ".agent/workflows/start.md",
+  ".agent/workflows/continue.md",
+  ".agent/workflows/finish-work.md",
+] as const;
+
+export interface LegacyAntigravityCleanupPlan {
+  /** Whether Antigravity 2.0 or `.agents/skills/trellis-*` is active in this repo. */
+  active: boolean;
+  /** Legacy Trellis workflow files under `.agent/workflows/` (POSIX paths). */
+  files: string[];
+  /** Legacy Trellis skill directories under `.agent/skills/` (POSIX paths). */
+  skillDirs: string[];
+  /** Directories under `.agent/` that will become empty and be pruned. */
+  emptyDirsToPrune: string[];
+  /** Matching `.agent/...` keys currently present in `.template-hashes.json`. */
+  hashKeys: string[];
+}
+
+export interface LegacyAntigravityCleanupResult {
+  active: boolean;
+  dryRun: boolean;
+  plannedFiles: string[];
+  plannedSkillDirs: string[];
+  removedFiles: string[];
+  removedSkillDirs: string[];
+  prunedDirs: string[];
+  prunedHashKeys: string[];
+}
+
+/**
+ * Resolve a relative POSIX path inside `cwd` while verifying that neither the
+ * target nor any parent directory segment is a symlink/junction escaping `cwd`.
+ */
+function resolveSafeProjectEntry(
+  cwd: string,
+  relPosixPath: string,
+  expectedType: "file" | "dir",
+): string | null {
+  const segments = relPosixPath.split("/");
+  if (
+    path.posix.isAbsolute(relPosixPath) ||
+    segments.some((s) => s === "" || s === "." || s === "..")
+  ) {
+    return null;
+  }
+
+  let canonicalCwd: string;
+  try {
+    canonicalCwd = fs.realpathSync(cwd);
+  } catch {
+    return null;
+  }
+
+  let current = cwd;
+  for (let i = 0; i < segments.length; i++) {
+    current = path.join(current, segments[i]);
+    let stat: fs.Stats;
+    try {
+      stat = fs.lstatSync(current);
+    } catch {
+      return null;
+    }
+    if (stat.isSymbolicLink()) {
+      return null;
+    }
+    const isLast = i === segments.length - 1;
+    if (!isLast || expectedType === "dir") {
+      if (!stat.isDirectory()) return null;
+    } else if (!stat.isFile()) {
+      return null;
+    }
+  }
+
+  try {
+    const canonicalTarget = fs.realpathSync(current);
+    const rootCmp =
+      process.platform === "win32" ? canonicalCwd.toLowerCase() : canonicalCwd;
+    const targetCmp =
+      process.platform === "win32"
+        ? canonicalTarget.toLowerCase()
+        : canonicalTarget;
+    const rootPrefix = rootCmp.endsWith(path.sep)
+      ? rootCmp
+      : `${rootCmp}${path.sep}`;
+    if (targetCmp === rootCmp || !targetCmp.startsWith(rootPrefix)) {
+      return null;
+    }
+  } catch {
+    return null;
+  }
+
+  return current;
+}
+
+function getKnownTrellisSkillNames(): Set<string> {
+  const names = new Set<string>(["trellis-spec-bootstarp"]);
+  for (const tmpl of getSkillTemplates()) {
+    names.add(`trellis-${tmpl.name}`);
+  }
+  for (const tmpl of getCommandTemplates()) {
+    names.add(`trellis-${tmpl.name}`);
+  }
+  for (const bundled of getBundledSkillTemplates()) {
+    names.add(bundled.name);
+  }
+  return names;
+}
+
+function getAgentsTrellisSkillNames(cwd: string): Set<string> {
+  const names = new Set<string>();
+  const agentsSkillsDir = path.join(cwd, ".agents", "skills");
+  try {
+    const stat = fs.statSync(agentsSkillsDir);
+    if (!stat.isDirectory()) return names;
+    for (const entry of fs.readdirSync(agentsSkillsDir, {
+      withFileTypes: true,
+    })) {
+      if (entry.name.startsWith("trellis-") && entry.isDirectory()) {
+        names.add(entry.name);
+      }
+    }
+  } catch {
+    // Missing or unreadable `.agents/skills`
+  }
+  return names;
+}
+
+function isAntigravity2Active(cwd: string): boolean {
+  if (getConfiguredPlatforms(cwd).has("antigravity")) {
+    return true;
+  }
+  if (fs.existsSync(path.join(cwd, ".agents", "hooks.json"))) {
+    return true;
+  }
+  return getAgentsTrellisSkillNames(cwd).size > 0;
+}
+
+function collectLegacyAgentHashKeys(
+  cwd: string,
+  knownSkillNames: ReadonlySet<string>,
+  agentsSkillNames: ReadonlySet<string>,
+  detectedSkillDirs: readonly string[],
+): string[] {
+  const hashes = loadHashes(cwd);
+  const legacyWorkflows = new Set<string>(LEGACY_ANTIGRAVITY_WORKFLOW_FILES);
+  const skillRoots = new Set<string>(detectedSkillDirs);
+  for (const name of knownSkillNames) {
+    skillRoots.add(`.agent/skills/${name}`);
+  }
+  for (const name of agentsSkillNames) {
+    skillRoots.add(`.agent/skills/${name}`);
+  }
+
+  const matched: string[] = [];
+  for (const rawKey of Object.keys(hashes)) {
+    const key = toPosix(rawKey);
+    if (legacyWorkflows.has(key)) {
+      matched.push(key);
+      continue;
+    }
+    for (const root of skillRoots) {
+      if (key === root || key.startsWith(`${root}/`)) {
+        matched.push(key);
+        break;
+      }
+    }
+  }
+  return matched.sort();
+}
+
+/**
+ * Detect legacy Antigravity 1.x artifacts under `.agent/` when Antigravity 2.0
+ * (`.agents/hooks.json` / configured `antigravity`) or `.agents/skills/trellis-*`
+ * is active in the repository.
+ *
+ * Only known Trellis workflow files and Trellis skill directories are targeted;
+ * custom user files/skills under `.agent/` are never selected for deletion.
+ */
+export function planLegacyAntigravityCleanup(
+  cwd: string,
+): LegacyAntigravityCleanupPlan {
+  if (!isAntigravity2Active(cwd)) {
+    return {
+      active: false,
+      files: [],
+      skillDirs: [],
+      emptyDirsToPrune: [],
+      hashKeys: [],
+    };
+  }
+
+  const files: string[] = [];
+  for (const relPath of LEGACY_ANTIGRAVITY_WORKFLOW_FILES) {
+    if (resolveSafeProjectEntry(cwd, relPath, "file") !== null) {
+      files.push(relPath);
+    }
+  }
+
+  const knownSkillNames = getKnownTrellisSkillNames();
+  const agentsSkillNames = getAgentsTrellisSkillNames(cwd);
+  const skillDirs: string[] = [];
+
+  const agentSkillsDir = resolveSafeProjectEntry(cwd, ".agent/skills", "dir");
+  if (agentSkillsDir !== null) {
+    try {
+      const entries = fs
+        .readdirSync(agentSkillsDir, { withFileTypes: true })
+        .sort((a, b) => a.name.localeCompare(b.name));
+      for (const entry of entries) {
+        if (!entry.name.startsWith("trellis-")) continue;
+        if (
+          !knownSkillNames.has(entry.name) &&
+          !agentsSkillNames.has(entry.name)
+        ) {
+          continue;
+        }
+        const relDir = `.agent/skills/${entry.name}`;
+        if (resolveSafeProjectEntry(cwd, relDir, "dir") !== null) {
+          skillDirs.push(relDir);
+        }
+      }
+    } catch {
+      // Unreadable `.agent/skills`
+    }
+  }
+
+  const emptyDirsToPrune: string[] = [];
+  if (files.length > 0 || skillDirs.length > 0) {
+    let workflowsWillBeEmpty = false;
+    const workflowsDir = resolveSafeProjectEntry(
+      cwd,
+      ".agent/workflows",
+      "dir",
+    );
+    if (workflowsDir !== null) {
+      try {
+        const plannedWorkflowNames = new Set(
+          files.map((f) => path.posix.basename(f)),
+        );
+        const remaining = fs
+          .readdirSync(workflowsDir)
+          .filter((name) => !plannedWorkflowNames.has(name));
+        if (remaining.length === 0) {
+          workflowsWillBeEmpty = true;
+          emptyDirsToPrune.push(".agent/workflows");
+        }
+      } catch {
+        // Ignore unreadable dir
+      }
+    }
+
+    let skillsWillBeEmpty = false;
+    if (agentSkillsDir !== null) {
+      try {
+        const plannedSkillNames = new Set(
+          skillDirs.map((d) => path.posix.basename(d)),
+        );
+        const remaining = fs
+          .readdirSync(agentSkillsDir)
+          .filter((name) => !plannedSkillNames.has(name));
+        if (remaining.length === 0) {
+          skillsWillBeEmpty = true;
+          emptyDirsToPrune.push(".agent/skills");
+        }
+      } catch {
+        // Ignore unreadable dir
+      }
+    }
+
+    const agentRootDir = resolveSafeProjectEntry(cwd, ".agent", "dir");
+    if (agentRootDir !== null) {
+      try {
+        const remaining = fs.readdirSync(agentRootDir).filter((name) => {
+          if (name === "workflows" && workflowsWillBeEmpty) return false;
+          if (name === "skills" && skillsWillBeEmpty) return false;
+          return true;
+        });
+        if (remaining.length === 0) {
+          emptyDirsToPrune.push(".agent");
+        }
+      } catch {
+        // Ignore unreadable dir
+      }
+    }
+  }
+
+  const hashKeys = collectLegacyAgentHashKeys(
+    cwd,
+    knownSkillNames,
+    agentsSkillNames,
+    skillDirs,
+  );
+
+  return {
+    active: true,
+    files,
+    skillDirs,
+    emptyDirsToPrune,
+    hashKeys,
+  };
+}
+
+function printLegacyAntigravityCleanupSummary(
+  plan: LegacyAntigravityCleanupPlan,
+): void {
+  if (
+    plan.files.length === 0 &&
+    plan.skillDirs.length === 0 &&
+    plan.hashKeys.length === 0
+  ) {
+    return;
+  }
+
+  console.log(chalk.cyan("  Legacy Antigravity (.agent/) cleanup:"));
+
+  for (const file of plan.files) {
+    console.log(chalk.green(`    ✕ ${file} (legacy workflow)`));
+  }
+  for (const skillDir of plan.skillDirs) {
+    console.log(chalk.green(`    ✕ ${skillDir}/ (legacy skill)`));
+  }
+  for (const emptyDir of plan.emptyDirsToPrune) {
+    console.log(chalk.gray(`    ✕ ${emptyDir}/ (empty after cleanup)`));
+  }
+  if (plan.hashKeys.length > 0) {
+    console.log(
+      chalk.gray(
+        `    ○ Prune ${plan.hashKeys.length} legacy .agent/ manifest entry/entries`,
+      ),
+    );
+  }
+
+  console.log("");
+}
+
+/**
+ * Remove legacy Trellis Antigravity artifacts under `.agent/`, prune empty
+ * `.agent/workflows`, `.agent/skills`, and `.agent` directories, and remove
+ * matching `.agent/...` keys from `.template-hashes.json`.
+ *
+ * When `options.dryRun` is true, returns the planned operations without
+ * modifying any files or `.template-hashes.json`.
+ */
+export function cleanupLegacyAntigravityArtifacts(
+  cwd: string,
+  options: { dryRun?: boolean } = {},
+): LegacyAntigravityCleanupResult {
+  const dryRun = options.dryRun === true;
+  const plan = planLegacyAntigravityCleanup(cwd);
+
+  if (!plan.active || dryRun) {
+    return {
+      active: plan.active,
+      dryRun,
+      plannedFiles: plan.files,
+      plannedSkillDirs: plan.skillDirs,
+      removedFiles: [],
+      removedSkillDirs: [],
+      prunedDirs: [],
+      prunedHashKeys: [],
+    };
+  }
+
+  const removedFiles: string[] = [];
+  for (const relPath of plan.files) {
+    const fullPath = resolveSafeProjectEntry(cwd, relPath, "file");
+    if (fullPath === null) continue;
+    try {
+      fs.unlinkSync(fullPath);
+      removedFiles.push(relPath);
+    } catch {
+      // Best-effort removal
+    }
+  }
+
+  const removedSkillDirs: string[] = [];
+  for (const relDir of plan.skillDirs) {
+    const fullPath = resolveSafeProjectEntry(cwd, relDir, "dir");
+    if (fullPath === null) continue;
+    try {
+      fs.rmSync(fullPath, { recursive: true, force: true });
+      removedSkillDirs.push(relDir);
+    } catch {
+      // Best-effort removal
+    }
+  }
+
+  const prunedDirs: string[] = [];
+  if (removedFiles.length > 0 || removedSkillDirs.length > 0) {
+    for (const relDir of [".agent/workflows", ".agent/skills", ".agent"]) {
+      const fullPath = resolveSafeProjectEntry(cwd, relDir, "dir");
+      if (fullPath === null) continue;
+      try {
+        if (fs.readdirSync(fullPath).length === 0) {
+          fs.rmdirSync(fullPath);
+          prunedDirs.push(relDir);
+        }
+      } catch {
+        // Best-effort pruning
+      }
+    }
+  }
+
+  const prunedHashKeys: string[] = [];
+  const hashesPath = path.join(cwd, DIR_NAMES.WORKFLOW, ".template-hashes.json");
+  if (plan.hashKeys.length > 0 && fs.existsSync(hashesPath)) {
+    const keySet = new Set(plan.hashKeys);
+    const currentHashes = loadHashes(cwd);
+    const remaining: TemplateHashes = {};
+    for (const [rawKey, value] of Object.entries(currentHashes)) {
+      const key = toPosix(rawKey);
+      if (keySet.has(key)) {
+        prunedHashKeys.push(key);
+      } else {
+        remaining[key] = value;
+      }
+    }
+    if (prunedHashKeys.length > 0) {
+      saveHashes(cwd, remaining);
+    }
+  }
+
+  return {
+    active: plan.active,
+    dryRun: false,
+    plannedFiles: plan.files,
+    plannedSkillDirs: plan.skillDirs,
+    removedFiles,
+    removedSkillDirs,
+    prunedDirs,
+    prunedHashKeys,
+  };
 }
 
 function preserveExistingClaudeStatusLine(
@@ -2211,6 +2651,7 @@ export async function update(options: UpdateOptions): Promise<void> {
       cwd,
       [...configuredPlatforms],
       hashes,
+      { persist: !options.dryRun },
     );
     if (prune.pruned.length > 0) {
       console.log(
@@ -2261,6 +2702,14 @@ export async function update(options: UpdateOptions): Promise<void> {
   );
   const hasSafeDeletes =
     safeFileDeletes.filter((c) => c.action === "delete").length > 0;
+
+  // Plan legacy Antigravity (.agent/) cleanup when Antigravity 2.0 or
+  // `.agents/skills/trellis-*` is active.
+  const legacyAntigravityPlan = planLegacyAntigravityCleanup(cwd);
+  const hasLegacyAntigravityCleanup =
+    legacyAntigravityPlan.files.length > 0 ||
+    legacyAntigravityPlan.skillDirs.length > 0 ||
+    legacyAntigravityPlan.hashKeys.length > 0;
 
   // Check for pending regular migrations (skip if unknown version)
   let pendingMigrations = isUnknownVersion
@@ -2384,6 +2833,11 @@ export async function update(options: UpdateOptions): Promise<void> {
     printSafeFileDeleteSummary(safeFileDeletes);
   }
 
+  // Print legacy Antigravity (.agent/) cleanup summary
+  if (hasLegacyAntigravityCleanup) {
+    printLegacyAntigravityCleanupSummary(legacyAntigravityPlan);
+  }
+
   // Analyze changes (pass hashes for modification detection)
   const changes = analyzeChanges(cwd, hashes, templates);
   const unchangedFileHashRepairs = collectUnchangedFileHashRepairs(
@@ -2426,7 +2880,8 @@ export async function update(options: UpdateOptions): Promise<void> {
     changes.autoUpdateFiles.length === 0 &&
     changes.changedFiles.length === 0 &&
     !hasPendingMigrations &&
-    !hasSafeDeletes
+    !hasSafeDeletes &&
+    !hasLegacyAntigravityCleanup
   ) {
     // The "already up to date" exit still has to repair the receipt: this is
     // exactly the clean tree where every file is `unchanged`, so it is the run
@@ -2600,6 +3055,21 @@ export async function update(options: UpdateOptions): Promise<void> {
     }
   }
 
+  // Execute legacy Antigravity (.agent/) cleanup (after backup/migrations)
+  let legacyAntigravityCleaned = 0;
+  if (hasLegacyAntigravityCleanup) {
+    const cleaned = cleanupLegacyAntigravityArtifacts(cwd, { dryRun: false });
+    legacyAntigravityCleaned =
+      cleaned.removedFiles.length + cleaned.removedSkillDirs.length;
+    if (legacyAntigravityCleaned > 0) {
+      console.log(
+        chalk.cyan(
+          `\nCleaned up ${legacyAntigravityCleaned} legacy Antigravity artifact(s) under .agent/`,
+        ),
+      );
+    }
+  }
+
   // Track results
   let added = 0;
   let autoUpdated = 0;
@@ -2742,6 +3212,11 @@ export async function update(options: UpdateOptions): Promise<void> {
   }
   if (safeDeleted > 0) {
     console.log(`  Cleaned up: ${safeDeleted} deprecated file(s)`);
+  }
+  if (legacyAntigravityCleaned > 0) {
+    console.log(
+      `  Cleaned up legacy .agent/: ${legacyAntigravityCleaned} item(s)`,
+    );
   }
   if (configSectionsAppended > 0) {
     console.log(`  Config sections added: ${configSectionsAppended}`);

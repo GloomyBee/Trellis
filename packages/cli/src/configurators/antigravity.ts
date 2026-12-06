@@ -13,9 +13,9 @@ import {
   collectSkillTemplates,
   getPythonCommandForPlatform,
   replacePythonCommandLiterals,
+  resolveAllAsSkillsNeutral,
   resolveBundledSkills,
   resolvePlaceholders,
-  resolveSkillsNeutral,
 } from "./shared.js";
 
 export interface AntigravityPluginExportOptions {
@@ -30,7 +30,8 @@ export interface AntigravityPluginExportOptions {
 /**
  * The Antigravity 2.0 file set — written at init and diffed by `trellis update`.
  * - `.agents/skills/trellis-{name}/SKILL.md` + bundled skills — shared neutral
- *   rendering, byte-identical to Gemini CLI / Codex / Pi / Kimi / dsh writes.
+ *   rendering, byte-identical to Codex (and to Gemini CLI / Pi / Kimi / dsh for
+ *   shared workflow and bundled skills).
  * - `.agents/hooks.json` — lifecycle hooks (`SessionStart`, `PreInvocation`,
  *   `PreToolUse`, `Stop`) with timeouts in seconds and CWD-relative paths.
  * - `.agents/hooks/trellis_agy_hook.py` — unified Windows-safe lifecycle bridge.
@@ -41,7 +42,7 @@ export function collectAntigravityTemplates(): Map<string, string> {
 
   for (const [filePath, content] of collectSkillTemplates(
     ".agents/skills",
-    resolveSkillsNeutral(ctx),
+    resolveAllAsSkillsNeutral(ctx),
     resolveBundledSkills(ctx),
   )) {
     files.set(filePath, content);
@@ -113,7 +114,7 @@ export function collectAntigravityPluginFiles(
 
   for (const [filePath, content] of collectSkillTemplates(
     "skills",
-    resolveSkillsNeutral(ctx),
+    resolveAllAsSkillsNeutral(ctx),
     resolveBundledSkills(ctx),
   )) {
     files.set(filePath, renderWithCustomPython(content, pythonCmd));

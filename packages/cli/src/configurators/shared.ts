@@ -186,10 +186,11 @@ export function resolvePlaceholders(
  * `{{CLI_FLAG}}`, `{{EXECUTOR_AI}}`, `{{USER_ACTION_LABEL}}`, conditionals,
  * and `{{PYTHON_CMD}}` are still resolved from the platform context. The
  * shared skills do not use those placeholders, so they remain platform-
- * neutral. Codex-only skill files (e.g. `trellis-continue/SKILL.md`,
- * `trellis-finish-work/SKILL.md` written via `resolveAllAsSkillsNeutral`) DO
- * use `{{CLI_FLAG}}` / `{{PYTHON_CMD}}` and resolve to Codex-correct values
- * — no other platform writes those files, so byte-identity is not required.
+ * neutral. Codex-only `trellis-start/SKILL.md` (written via
+ * `resolveAllAsSkillsNeutral`) still resolves `{{CLI_FLAG}}`, while shared
+ * command skills (`trellis-continue`, `trellis-finish-work`) strip
+ * ` --platform {{CLI_FLAG}}` in `resolveAllAsSkillsNeutral` so Codex and
+ * Antigravity remain byte-identical.
  */
 export function resolvePlaceholdersNeutral(
   content: string,
@@ -463,20 +464,28 @@ export function resolveSkillsNeutral(ctx: TemplateContext): ResolvedTemplate[] {
   }));
 }
 
+const RE_SHARED_PLATFORM_FLAG = / --platform \{\{CLI_FLAG\}\}/g;
+
 /**
  * Same as {@link resolveAllAsSkills} but uses
- * {@link resolvePlaceholdersNeutral} for the shared common skills. The 2 command
- * templates (continue, finish-work) folded into the skill set still resolve
- * `{{CLI_FLAG}}` / `{{PYTHON_CMD}}` per platform — only Codex writes those
- * files into `.agents/skills/`, so byte-identity isn't required there.
+ * {@link resolvePlaceholdersNeutral} for the shared `.agents/skills/` root.
+ *
+ * Shared command templates (`continue`, `finish-work` — emitted by both Codex
+ * and Antigravity) strip ` --platform {{CLI_FLAG}}` before neutral resolution
+ * so the resulting `SKILL.md` files are byte-identical across platforms while
+ * `trellis-start` (Codex-only) keeps `--platform codex`.
  */
 export function resolveAllAsSkillsNeutral(
   ctx: TemplateContext,
 ): ResolvedTemplate[] {
-  const templates = [
-    ...filterCommands(getCommandTemplates(), ctx),
-    ...getSkillTemplates(),
-  ];
+  const commands = filterCommands(getCommandTemplates(), ctx).map((tmpl) => ({
+    name: tmpl.name,
+    content:
+      tmpl.name === "start"
+        ? tmpl.content
+        : tmpl.content.replace(RE_SHARED_PLATFORM_FLAG, ""),
+  }));
+  const templates = [...commands, ...getSkillTemplates()];
   return templates.map((tmpl) => ({
     name: `trellis-${tmpl.name}`,
     content: wrapWithSkillFrontmatter(

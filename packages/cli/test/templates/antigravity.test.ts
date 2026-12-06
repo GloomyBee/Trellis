@@ -95,7 +95,7 @@ describe("Antigravity 2.0 configurator & plugin exporter", () => {
     expect(bridge.Stop[0]?.timeout).toBe(3);
   });
 
-  it("keeps shared .agents/skills byte-identical with Gemini CLI, Pi, and Codex", () => {
+  it("keeps shared .agents/skills byte-identical with Codex, and with Gemini CLI / Pi where shared", () => {
     const agy = collectPlatformTemplates("antigravity");
     const gemini = collectPlatformTemplates("gemini");
     const pi = collectPlatformTemplates("pi");
@@ -106,14 +106,30 @@ describe("Antigravity 2.0 configurator & plugin exporter", () => {
     );
     expect(sharedPaths.length).toBeGreaterThan(0);
 
+    // Command-as-skill files are present in Antigravity & Codex (start is excluded)
+    expect(sharedPaths).toContain(".agents/skills/trellis-continue/SKILL.md");
+    expect(sharedPaths).toContain(
+      ".agents/skills/trellis-finish-work/SKILL.md",
+    );
+    expect(sharedPaths).not.toContain(".agents/skills/trellis-start/SKILL.md");
+
     for (const relPath of sharedPaths) {
       const content = agy?.get(relPath);
-      expect(gemini?.get(relPath), `gemini mismatch on ${relPath}`).toBe(
-        content,
-      );
-      expect(pi?.get(relPath), `pi mismatch on ${relPath}`).toBe(content);
       expect(codex?.get(relPath), `codex mismatch on ${relPath}`).toBe(content);
+      // Gemini CLI and Pi emit continue/finish-work in their own command dirs
+      if (gemini?.has(relPath)) {
+        expect(gemini.get(relPath), `gemini mismatch on ${relPath}`).toBe(
+          content,
+        );
+      }
+      if (pi?.has(relPath)) {
+        expect(pi.get(relPath), `pi mismatch on ${relPath}`).toBe(content);
+      }
     }
+
+    // Verify Gemini & Pi still share non-command skills with Antigravity
+    expect(gemini?.has(".agents/skills/trellis-before-dev/SKILL.md")).toBe(true);
+    expect(pi?.has(".agents/skills/trellis-before-dev/SKILL.md")).toBe(true);
   });
 
   it("does not misdetect Gemini-only or Codex-only repos as Antigravity", async () => {
@@ -221,19 +237,35 @@ describe("Antigravity 2.0 configurator & plugin exporter", () => {
         fs.existsSync(path.join(target, "hooks", "trellis_agy_hook.py")),
       ).toBe(true);
 
-      // rules/AGENTS.md must have NO YAML frontmatter
+      // rules/AGENTS.md must have NO YAML frontmatter and defer to repo Git policy
       const rulesMd = fs.readFileSync(
         path.join(target, "rules", "AGENTS.md"),
         "utf-8",
       );
       expect(rulesMd.startsWith("---")).toBe(false);
       expect(Buffer.byteLength(rulesMd, "utf-8")).toBeLessThan(24000);
+      expect(rulesMd).toContain(
+        "Follow the repository's AGENTS.md or .trellis/workflow.md Git policy; if unspecified, do not stage, commit, push, merge, reset, or clean Git state without explicit user authorization.",
+      );
 
       expect(
         fs.existsSync(
           path.join(target, "skills", "trellis-before-dev", "SKILL.md"),
         ),
       ).toBe(true);
+      expect(
+        fs.existsSync(
+          path.join(target, "skills", "trellis-continue", "SKILL.md"),
+        ),
+      ).toBe(true);
+      expect(
+        fs.existsSync(
+          path.join(target, "skills", "trellis-finish-work", "SKILL.md"),
+        ),
+      ).toBe(true);
+      expect(
+        fs.existsSync(path.join(target, "skills", "trellis-start", "SKILL.md")),
+      ).toBe(false);
       expect(
         fs.existsSync(path.join(target, "skills", "trellis-meta", "SKILL.md")),
       ).toBe(true);

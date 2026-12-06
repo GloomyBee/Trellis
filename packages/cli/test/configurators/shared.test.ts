@@ -570,6 +570,28 @@ describe("resolveSkillsNeutral / resolveAllAsSkillsNeutral", () => {
       expect(match?.content).toBe(skill.content);
     }
   });
+
+  it("resolveAllAsSkillsNeutral produces byte-identical trellis-continue and trellis-finish-work for Codex and Antigravity", () => {
+    const codexAll = resolveAllAsSkillsNeutral(AI_TOOLS.codex.templateContext);
+    const agyAll = resolveAllAsSkillsNeutral(
+      AI_TOOLS.antigravity.templateContext,
+    );
+
+    expect(codexAll.some((s) => s.name === "trellis-start")).toBe(true);
+    expect(agyAll.some((s) => s.name === "trellis-start")).toBe(false);
+    expect(
+      codexAll.find((s) => s.name === "trellis-start")?.content,
+    ).toContain("--platform codex");
+
+    for (const sharedCmd of ["trellis-continue", "trellis-finish-work"]) {
+      const codexSkill = codexAll.find((s) => s.name === sharedCmd);
+      const agySkill = agyAll.find((s) => s.name === sharedCmd);
+      expect(codexSkill).toBeDefined();
+      expect(agySkill).toBeDefined();
+      expect(agySkill?.content).toBe(codexSkill?.content);
+      expect(agySkill?.content).not.toContain("--platform");
+    }
+  });
 });
 
 // ---------------------------------------------------------------------------
