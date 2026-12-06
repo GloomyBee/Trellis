@@ -130,6 +130,10 @@ program
     "--workflow-source <source>",
     "Custom marketplace source for the --workflow lookup (e.g., gh:myorg/myrepo/marketplace)",
   )
+  .option(
+    "--skill-profile <profile>",
+    "Skill installation profile: full (default, all skills) or lean (core 6 skills)",
+  )
   .action(async (options: Record<string, unknown>) => {
     try {
       // Deprecated alias: --windsurf → --devin (Windsurf was renamed to Devin).

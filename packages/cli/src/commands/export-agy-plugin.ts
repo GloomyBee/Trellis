@@ -30,4 +30,9 @@ export function runExportAgyPluginCommand(
       `✓ Exported Antigravity 2.0 plugin (${result.writtenFiles.length} files) to ${result.targetDir}`,
     ),
   );
+  console.log(
+    chalk.gray(
+      "   Route B note: if a workspace also uses .agents/hooks.json with trellis-bridge, disable either the global plugin or workspace hooks to avoid double hook execution.",
+    ),
+  );
 }

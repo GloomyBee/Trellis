@@ -15,7 +15,10 @@ import {
 } from "../configurators/index.js";
 import {
   getPythonCommandForPlatform,
+  parseSkillProfile,
+  readSkillProfile,
   setResolvedPythonCommand,
+  type SkillProfile,
 } from "../configurators/shared.js";
 import { AI_TOOLS, type CliFlag } from "../types/ai-tools.js";
 import { DIR_NAMES, FILE_NAMES, PATHS } from "../constants/paths.js";
@@ -419,6 +422,10 @@ async function handleReinit(
             );
             await configurePlatform(platformId, cwd, {
               withStatusline: options.withStatusline,
+              skillProfile:
+                options.skillProfile !== undefined
+                  ? parseSkillProfile(options.skillProfile)
+                  : readSkillProfile(cwd),
             });
             if (platformId === "claude-code" && options.withStatusline) {
               console.log(
@@ -541,6 +548,8 @@ interface InitOptions {
   withStatusline?: boolean;
   workflow?: string;
   workflowSource?: string;
+  /** Skill installation profile (`"full"` or `"lean"`). */
+  skillProfile?: SkillProfile | string;
 }
 
 // Compile-time check: every CliFlag must be a key of InitOptions.
@@ -550,6 +559,23 @@ type _AssertCliFlagsInOptions = [CliFlag] extends [keyof InitOptions]
   ? true
   : "ERROR: CliFlag has values not present in InitOptions";
 const _cliFlagCheck: _AssertCliFlagsInOptions = true;
+
+function setProjectSkillProfile(cwd: string, profile: SkillProfile): void {
+  const configPath = path.join(cwd, DIR_NAMES.WORKFLOW, "config.yaml");
+  if (!fs.existsSync(configPath)) return;
+
+  const content = fs.readFileSync(configPath, "utf-8");
+  const line = `skill_profile: ${profile}`;
+  let next: string;
+  if (/^skill_profile\s*:/m.test(content)) {
+    next = content.replace(/^skill_profile\s*:.*$/m, line);
+  } else if (/^#\s*skill_profile\s*:/m.test(content)) {
+    next = content.replace(/^#\s*skill_profile\s*:.*$/m, line);
+  } else {
+    next = `${content.trimEnd()}\n\n${line}\n`;
+  }
+  writeFileAtomic(configPath, next);
+}
 
 /**
  * Write monorepo package configuration to config.yaml (non-destructive patch).
@@ -1420,6 +1446,8 @@ export async function init(options: InitOptions): Promise<void> {
     const versionPath = path.join(cwd, DIR_NAMES.WORKFLOW, ".version");
     fs.writeFileSync(versionPath, VERSION);
 
+    const skillProfile = parseSkillProfile(options.skillProfile);
+
     // Configure selected tools by copying entire directories (dogfooding)
     for (const tool of tools) {
       const platformId = resolveCliFlag(tool);
@@ -1429,6 +1457,7 @@ export async function init(options: InitOptions): Promise<void> {
         );
         await configurePlatform(platformId, cwd, {
           withStatusline: options.withStatusline,
+          skillProfile,
         });
         if (platformId === "claude-code" && options.withStatusline) {
           console.log(
@@ -1485,6 +1514,10 @@ export async function init(options: InitOptions): Promise<void> {
     workflowId === QUANT_LEAN_WORKFLOW_ID
   ) {
     setProjectDefaultWorkflow(cwd, workflowId);
+  }
+
+  if (parseSkillProfile(options.skillProfile) === "lean") {
+    setProjectSkillProfile(cwd, "lean");
   }
 
   if (developerName) {

@@ -47,7 +47,9 @@ import { collectSnowTemplates } from "./snow.js";
 
 // Shared utilities
 import {
+  filterTemplateMapBySkillProfile,
   renderTemplateMap,
+  withSkillProfile,
   writeTemplateMap,
   type PlatformConfigureOptions,
 } from "./shared.js";
@@ -77,7 +79,8 @@ function fromTemplates(
   collectTemplates: () => Map<string, string>,
 ): PlatformFunctions {
   return {
-    configure: (cwd) => writeTemplateMap(cwd, collectTemplates()),
+    configure: (cwd, options) =>
+      writeTemplateMap(cwd, collectTemplates(), options),
     collectTemplates,
   };
 }
@@ -216,7 +219,9 @@ export function configurePlatform(
   cwd: string,
   options?: PlatformConfigureOptions,
 ): Promise<void> {
-  return PLATFORM_FUNCTIONS[platformId].configure(cwd, options);
+  return withSkillProfile(options?.skillProfile, () =>
+    PLATFORM_FUNCTIONS[platformId].configure(cwd, options),
+  );
 }
 
 /**
@@ -225,9 +230,14 @@ export function configurePlatform(
  */
 export function collectPlatformTemplates(
   platformId: AITool,
+  options?: Pick<PlatformConfigureOptions, "skillProfile">,
 ): Map<string, string> | undefined {
   const map = PLATFORM_FUNCTIONS[platformId].collectTemplates?.();
-  return map ? renderTemplateMap(map) : map;
+  if (!map) return map;
+  const rendered = renderTemplateMap(map);
+  return options?.skillProfile === "lean"
+    ? filterTemplateMapBySkillProfile(rendered, options.skillProfile)
+    : rendered;
 }
 
 /**

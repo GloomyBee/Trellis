@@ -6,6 +6,101 @@
  */
 
 import type { TemplateContext } from "../types/ai-tools.js";
+import { DIR_NAMES } from "../constants/paths.js";
+
+/**
+ * Skill installation profile:
+ * - `"full"`: install all Trellis workflow and bundled skills (default).
+ * - `"lean"`: keep only the 6 core workflow skills listed in `LEAN_SKILL_NAMES`.
+ */
+export type SkillProfile = "full" | "lean";
+
+/** Core Trellis skills retained when `skill_profile: lean` is active. */
+export const LEAN_SKILL_NAMES = new Set<string>([
+  "trellis-start",
+  "trellis-continue",
+  "trellis-finish-work",
+  "trellis-before-dev",
+  "trellis-check",
+  "trellis-update-spec",
+]);
+
+/**
+ * Parse a raw `skill_profile` string (ignoring surrounding whitespace/quotes).
+ * Defaults to `"full"` for missing or unrecognized values.
+ */
+export function parseSkillProfile(raw?: string): SkillProfile {
+  if (!raw) return "full";
+  const normalized = raw
+    .trim()
+    .replace(/^(['"])(.*)\1$/, "$2")
+    .trim()
+    .toLowerCase();
+  return normalized === "lean" ? "lean" : "full";
+}
+
+/**
+ * Read the top-level `skill_profile:` setting from `<cwd>/.trellis/config.yaml`.
+ * Ignores comments, indented keys, and surrounding quotes; defaults to `"full"`.
+ */
+export function readSkillProfile(cwd: string): SkillProfile {
+  const configPath = path.join(cwd, DIR_NAMES.WORKFLOW, "config.yaml");
+  let content: string;
+  try {
+    content = fs.readFileSync(configPath, "utf-8");
+  } catch {
+    return "full";
+  }
+
+  for (const rawLine of content.split(/\r?\n/)) {
+    const line = rawLine.trimEnd();
+    if (!line || line.startsWith("#")) continue;
+    const match = line.match(/^skill_profile\s*:\s*(.*)$/);
+    if (!match) continue;
+
+    const rawValue = match[1].trim();
+    const quotedMatch = rawValue.match(/^(["'])(.*?)\1(?:\s*#.*)?$/);
+    const value = quotedMatch
+      ? quotedMatch[2]
+      : rawValue.replace(/\s*#.*$/, "").trim();
+    return parseSkillProfile(value);
+  }
+
+  return "full";
+}
+
+const RE_SKILL_PATH = /(?:^|\/)skills\/([^/]+)\//;
+
+/**
+ * Filter a collected template map according to `profile`.
+ *
+ * When `profile === "lean"`, drops entries whose path contains
+ * `/skills/<skillName>/` (or starts with `skills/<skillName>/`) where
+ * `<skillName>` starts with `trellis-` and is not in `LEAN_SKILL_NAMES`.
+ * Hooks, agents, commands, config, and non-`trellis-` skills are preserved.
+ */
+export function filterTemplateMapBySkillProfile(
+  files: Map<string, string>,
+  profile: SkillProfile,
+): Map<string, string> {
+  if (profile !== "lean") {
+    return new Map(files);
+  }
+
+  const filtered = new Map<string, string>();
+  for (const [relPath, content] of files) {
+    const normalized = relPath.replace(/\\/g, "/");
+    const match = normalized.match(RE_SKILL_PATH);
+    if (match) {
+      const skillName = match[1];
+      if (skillName.startsWith("trellis-") && !LEAN_SKILL_NAMES.has(skillName)) {
+        continue;
+      }
+    }
+    filtered.set(relPath, content);
+  }
+  return filtered;
+}
 
 /**
  * Per-platform configure options threaded from `trellis init` flags.
@@ -19,6 +114,11 @@ export interface PlatformConfigureOptions {
    * `configureClaude` in `claude.ts`.
    */
   withStatusline?: boolean;
+  /**
+   * Skill profile controlling which Trellis-managed skills are installed
+   * (`"full"` by default, or `"lean"` for the 6-skill core set).
+   */
+  skillProfile?: SkillProfile;
 }
 
 /**
@@ -347,6 +447,7 @@ export function wrapWithOmpFrontmatter(name: string, content: string): string {
 // Shared configurator helpers
 // ---------------------------------------------------------------------------
 
+import fs from "node:fs";
 import path from "node:path";
 import { ensureDir, writeFile } from "../utils/file-writer.js";
 import {
@@ -554,6 +655,25 @@ export function renderTemplateMap(
   return rendered;
 }
 
+let activeSkillProfile: SkillProfile | null = null;
+
+/**
+ * Execute `fn` with a scoped default skill profile for `writeTemplateMap`
+ * calls made by custom configurators (Claude, Codex, ZCode).
+ */
+export async function withSkillProfile<T>(
+  profile: SkillProfile | undefined,
+  fn: () => Promise<T>,
+): Promise<T> {
+  const prev = activeSkillProfile;
+  activeSkillProfile = profile ?? null;
+  try {
+    return await fn();
+  } finally {
+    activeSkillProfile = prev;
+  }
+}
+
 /**
  * Write a collected template map into `cwd`.
  *
@@ -564,8 +684,11 @@ export function renderTemplateMap(
 export async function writeTemplateMap(
   cwd: string,
   files: Map<string, string>,
+  options?: Pick<PlatformConfigureOptions, "skillProfile">,
 ): Promise<void> {
-  for (const [relPath, content] of renderTemplateMap(files)) {
+  const profile = options?.skillProfile ?? activeSkillProfile ?? "full";
+  const filtered = filterTemplateMapBySkillProfile(files, profile);
+  for (const [relPath, content] of renderTemplateMap(filtered)) {
     const absPath = path.join(cwd, ...relPath.split("/"));
     ensureDir(path.dirname(absPath));
     await writeFile(absPath, content);

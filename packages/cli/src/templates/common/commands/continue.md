@@ -15,7 +15,9 @@ Confirms: current task, git state, recent commits.
 
 ## Step 2: Restore work context
 
-Read the task PRD for delivery scope/status, then restore its selected context:
+Check `## Handoff` in `prd.md` (or `## 当前研究状态` in the linked topic record)
+first so a fresh session resumes cleanly without replaying full history. Read the
+task PRD for delivery scope/status, then restore its selected context:
 
 ```bash
 {{PYTHON_CMD}} ./.trellis/scripts/get_context.py --mode work --task <task>

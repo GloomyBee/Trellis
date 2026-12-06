@@ -63,7 +63,11 @@ import {
   getConfiguredPlatforms,
   collectPlatformTemplates,
 } from "../configurators/index.js";
-import { replacePythonCommandLiterals } from "../configurators/shared.js";
+import {
+  readSkillProfile,
+  replacePythonCommandLiterals,
+} from "../configurators/shared.js";
+import { detectDuplicateAntigravityHooks } from "../utils/antigravity-diagnostics.js";
 import { preserveCodexAgentModelKeys } from "../configurators/codex.js";
 import { printZcodeSetupHint } from "../configurators/zcode.js";
 import { pruneOrphanManifestKeys } from "../utils/manifest-prune.js";
@@ -1345,8 +1349,11 @@ async function collectTemplateFiles(
   files.set(FILE_NAMES.AGENTS, buildAgentsMdTemplate(cwd));
 
   // Platform-specific templates (only for configured platforms)
+  const skillProfile = readSkillProfile(cwd);
   for (const platformId of platforms) {
-    const platformFiles = collectPlatformTemplates(platformId);
+    const platformFiles = collectPlatformTemplates(platformId, {
+      skillProfile,
+    });
     if (platformFiles) {
       for (const [filePath, content] of platformFiles) {
         files.set(filePath, content);
@@ -2530,6 +2537,26 @@ export function renameTracesToJournal(workspaceDir: string): {
 }
 
 /**
+ * Warn when both workspace `.agents/hooks.json` and an enabled global
+ * Antigravity plugin register `trellis-bridge` (Route B).
+ */
+function warnDuplicateAntigravityHooks(cwd: string): void {
+  const report = detectDuplicateAntigravityHooks(cwd);
+  if (!report.hasDuplicate) return;
+
+  console.log(
+    chalk.yellow(
+      `⚠️  Duplicate Antigravity hooks detected: workspace ${toPosix(path.relative(cwd, report.workspaceHooksPath))} and global plugin(s) [${report.conflictingPlugins.join(", ")}] both enable "trellis-bridge".`,
+    ),
+  );
+  console.log(
+    chalk.yellow(
+      "   Route B: disable/remove the global plugin in Antigravity Customizations (~/.gemini/config/config.json) or remove the workspace hooks to avoid double hook execution.\n",
+    ),
+  );
+}
+
+/**
  * Main update command
  */
 export async function update(options: UpdateOptions): Promise<void> {
@@ -2837,6 +2864,10 @@ export async function update(options: UpdateOptions): Promise<void> {
   if (hasLegacyAntigravityCleanup) {
     printLegacyAntigravityCleanupSummary(legacyAntigravityPlan);
   }
+
+  // Warn if both workspace .agents/hooks.json and an enabled global plugin
+  // register trellis-bridge (Route B: keep one active to prevent double runs).
+  warnDuplicateAntigravityHooks(cwd);
 
   // Analyze changes (pass hashes for modification detection)
   const changes = analyzeChanges(cwd, hashes, templates);

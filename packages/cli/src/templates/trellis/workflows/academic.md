@@ -63,6 +63,10 @@ packages or work types, read the newly applicable rules before proceeding.
   not on every session. Preserve rejected judgments with their counterevidence;
   distinguish a conjecture, a derivation under assumptions and an observed result.
   A small edit with no research progress does not need a research record.
+- At major research stage transitions or long sessions, update `## 当前研究状态`
+  in `docs/research/<topic>.md` (or a brief `## Handoff` in `prd.md` with goal,
+  verified conclusions, key paths, next step) to start a fresh clean session
+  instead of relying on lossy compaction.
 - Package `docs/`: lasting knowledge, including the topic records above.
   Package `cases/`: detailed cases. Package `runs/`: configurations, numerical
   results and figures. Git: code history. Link these rather than copying into tasks.
@@ -86,6 +90,10 @@ Use the smallest verification that can support the claim. Prefer existing focuse
 checks. Mathematical changes may require a known solution, identity or accuracy
 comparison. Claims about convergence order or efficiency require corresponding
 experiments. A smoke run cannot establish either claim.
+
+For `plotting` and `writing` work, inspect generated figures (`.png`/rendered
+`.pdf`) or formatted `.docx`/HTML outputs directly before declaring done to
+catch clipped labels, overlapping legends, broken math rendering or layout drift.
 
 Do not default to TDD, unit tests for every function or bug, full-repository test,
 lint/typecheck pipelines, new fixtures, baselines or testing infrastructure.

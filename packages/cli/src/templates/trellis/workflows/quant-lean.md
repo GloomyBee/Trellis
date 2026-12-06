@@ -44,6 +44,10 @@ path that completes the requested outcome and protects existing work.
    review has no unresolved correctness issue. Do not begin another audit cycle.
 - Staging, commits, pushes, merges, cleanup and destructive operations need user
    authorization. `session_auto_commit: false` disables script auto-stage/commit.
+- When a session grows long, switches phases, or branches, record a short
+   `## Handoff` section in `prd.md` (current goal, verified decisions, key file
+   paths, next step) and recommend starting a fresh clean session instead of
+   relying on lossy auto-compaction.
 
 ### Commands
 
@@ -145,6 +149,9 @@ touching real business data, production services or live external providers.
 Inspect the affected diff once, fix direct problems and recheck what those fixes
 affect. Report unrelated failures separately. No default independent review or
 full-suite terminal gate; stop when acceptance and the related checks pass.
+
+For frontend or UI changes, inspect rendered screenshots or the browser preview
+directly before reporting done.
 
 #### 2.3 Reconsider when needed
 

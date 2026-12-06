@@ -55,3 +55,9 @@ channel:
 
 # prompt_injection:
 #   skip_keyword: "no-trellis"
+
+# Skill installation profile: full (default, all skills) or lean (core 6 skills).
+# skill_profile: full
+
+# Antigravity PreToolUse gate mode: strict (default), light (deny destructive + ask push/merge), or ticket-only.
+# antigravity_pretool_mode: strict
